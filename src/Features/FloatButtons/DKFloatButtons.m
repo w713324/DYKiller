@@ -1,7 +1,6 @@
-// DKFloatButtons.m — 悬浮按钮共享状态与创建（阶段一并入 DYYY）：
-// DYYY 用一组全局变量在 DYYY.xm / 两个按钮文件之间传状态，DK 这里收敛为一组 C 函数。
+// DKFloatButtons.m — 悬浮倍速按钮的共享状态与创建：
+// DYYY 用一组全局变量在 DYYY.xm / 按钮文件之间传状态，DK 这里收敛为一组 C 函数。
 #import "DKFloatButtons.h"
-#import "DKFloatClearButton.h"
 #import "DKFloatSpeedButton.h"
 #import "DKKeys.h"
 #import "DKPrompt.h"
@@ -11,8 +10,6 @@ static BOOL dkInteractionVisible = NO;
 static BOOL dkCommentVisible = NO;
 static BOOL dkPureVisible = NO;
 static BOOL dkAppActive = YES;
-static BOOL dkSpeedForceHidden = NO;
-static BOOL dkClearForceHidden = NO;
 
 void DKFloatOverlaySetInteractionVisible(BOOL visible) {
     dkInteractionVisible = visible;
@@ -39,14 +36,8 @@ BOOL DKFloatOverlayCommentVisible(void) { return dkCommentVisible; }
 BOOL DKFloatOverlayPureVisible(void) { return dkPureVisible; }
 BOOL DKFloatOverlayAppActive(void) { return dkAppActive; }
 
-void DKFloatSpeedButtonSetForceHidden(BOOL hidden) { dkSpeedForceHidden = hidden; }
-BOOL DKFloatSpeedButtonForceHidden(void) { return dkSpeedForceHidden; }
-void DKFloatClearButtonSetForceHidden(BOOL hidden) { dkClearForceHidden = hidden; }
-BOOL DKFloatClearButtonForceHidden(void) { return dkClearForceHidden; }
-
 void DKFloatButtonsSyncVisibility(void) {
     DKFloatSpeedButtonSyncVisibility();
-    DKFloatClearButtonSyncVisibility();
 }
 
 #pragma mark - 创建
@@ -109,18 +100,6 @@ void DKFloatButtonsEnsureCreated(void) {
             DKFloatSpeedButtonRefreshTitle();
         } else {
             [button resetButtonState];
-            DKFloatEnsureButton(button, window, size);
-        }
-    }
-
-    if (DKPrefBool(DKKeyFloatClearButton)) {
-        CGFloat size = DKFloatButtonSize(DKKeyFloatClearButtonSize, 40.0);
-        DKFloatClearButton *button = DKFloatClearButtonShared();
-        if (!button) {
-            button = [[DKFloatClearButton alloc] initWithFrame:CGRectMake(0, 0, size, size)];
-            DKFloatClearButtonSetShared(button);
-            [window addSubview:button];
-        } else {
             DKFloatEnsureButton(button, window, size);
         }
     }
