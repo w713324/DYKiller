@@ -421,6 +421,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyProgressPlayedOnly, @"ic_playerarrow_outlined"),
             DKRow(DKKeyProgressTimeStyle, @"ic_clock_outlined_20"),
             DKRow(DKKeyBlockFeedNowPlaying, @"ic_playbackquaver_outlined"),
+            DKRow(DKKeyBackgroundListen, @"ic_playbackquaver_outlined"),
             DKPage(@"发布时间与地区", @"ic_clock_outlined_20", @[
                 DKSection(@"显示内容", @[
                     DKRow(DKKeyPublishTimeEnabled, @"ic_clock_outlined_20"),
@@ -464,8 +465,55 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
         ]),
+        DKSection(@"倍速与悬浮", @[
+            DKPage(@"播放倍速", @"ic_speed_outlined_20", @[
+                DKSection(@"倍速", @[
+                    DKRow(DKKeyDefaultSpeed, @"ic_speed_outlined_20"),
+                    DKRow(DKKeyLongPressSpeed, @"ic_xspeed_outlined"),
+                    DKRow(DKKeyLongPressSpeedGesture, @"ic_switch_outlined"),
+                    DKRow(DKKeyAutoRestoreSpeed, @"ic_circlearrowin_outlined_20"),
+                ]),
+                DKSection(@"快捷倍速", @[
+                    DKRow(DKKeySpeedOptions, @"ic_text_outlined_20"),
+                ]),
+            ]),
+            DKPage(@"悬浮按钮", @"ic_gongchuang_outlined_20", @[
+                DKSection(@"快捷倍速按钮", @[
+                    DKRow(DKKeyFloatSpeedButton, @"ic_switch_outlined"),
+                    DKRow(DKKeyFloatSpeedButtonSize, @"ic_module_outlined_20"),
+                    DKRow(DKKeyFloatSpeedButtonShowX, @"ic_text_outlined_20"),
+                ]),
+                DKSection(@"一键清屏按钮", @[
+                    DKRow(DKKeyFloatClearButton, @"ic_switch_outlined"),
+                    DKRow(DKKeyFloatClearButtonSize, @"ic_module_outlined_20"),
+                ]),
+                DKSection(@"清屏范围", @[
+                    DKRow(DKKeyClearHideDanmaku, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyClearHideProgress, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyClearHideStoryProgress, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyClearHideChapter, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyClearHideTabBar, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyClearHideSpeedButton, @"ic_eyeslash_outlined_20"),
+                ]),
+            ]),
+        ]),
         DKSection(@"手势", @[
             DKRow(DKKeyDoubleTapOpenComment, @"ic_comment_outlined_20"),
+            DKPage(@"双击菜单", @"ic_squaresplit_outlined_20", @[
+                DKSection(@"菜单", @[
+                    DKRow(DKKeyDoubleTapMenuEnabled, @"ic_switch_outlined"),
+                    DKRow(DKKeyDisableDoubleTapLike, @"ic_thumbsdown_outlined_20"),
+                ]),
+                DKSection(@"菜单项目", @[
+                    DKRow(DKKeyDoubleTapActionDownload, @"ic_boxarrowdown_outlined"),
+                    DKRow(DKKeyDoubleTapActionDownloadAudio, @"ic_quaver_outlined_20"),
+                    DKRow(DKKeyDoubleTapActionCopyDescription, @"ic_text_outlined_20"),
+                    DKRow(DKKeyDoubleTapActionComment, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyDoubleTapActionShare, @"ic_share_outlined"),
+                    DKRow(DKKeyDoubleTapActionLike, @"ic_thumbsup_outlined_20"),
+                    DKRow(DKKeyDoubleTapActionDislike, @"ic_module_outlined_20"),
+                ]),
+            ]),
             DKRow(DKKeyLongPressCopyNickname, @"ic_user_outlined_20"),
             DKRow(DKKeyLongPressCopyDescription, @"ic_text_outlined_20"),
         ]),
@@ -531,6 +579,16 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"高级", @[
             DKRow(DKKeyAdjustRangeExtended, @"ic_fullscreen_outlined_16"),
+        ]),
+        DKSection(@"ABTest", @[
+            DKPage(@"ABTest 配置", @"ic_gearsimplify_outlined_20", @[
+                DKSectionWithFooter(@"服务端配置", @"本地配置文件位于抖音沙盒 Documents/DYKiller/abtest_data_fixed.json，可用「文件」App 放入或由远程模式自动下载。", @[
+                    DKRow(DKKeyABTestBlockEnabled, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyABTestMode, @"ic_module_outlined_20"),
+                    DKRow(DKKeyABTestRemoteURL, @"ic_text_outlined_20"),
+                    DKRow(DKKeyABTestCheckUpdate, @"ic_circlearrowin_outlined_20"),
+                ]),
+            ]),
         ]),
     ]);
 
