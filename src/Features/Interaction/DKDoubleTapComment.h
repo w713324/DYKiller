@@ -30,11 +30,6 @@ void DKDoubleTapCommentDuplicate(void);
 void DKDoubleTapCommentDispatch(DKDoubleTapCommentEntry entry, id source,
                                dispatch_block_t original, BOOL (^handler)(void));
 BOOL DKDoubleTapCommentOpen(UIViewController *owner, id model, dispatch_block_t action);
-// 任一双击功能开启（打开评论或双击菜单）时分发才接管。
-BOOL DKDoubleTapAnyEnabled(void);
-// 与 DKDoubleTapCommentOpen 相同的去重与页面判定，但不看「双击打开评论」开关：
-// 供双击菜单借道（菜单本身已由其总开关把关）。
-BOOL DKDoubleTapCommentOpenAction(UIViewController *owner, id model, dispatch_block_t action);
 // iPad 评论已显示时，返回本页原生关闭动作；其他页面或设备返回 nil。
 dispatch_block_t DKDoubleTapCommentPadCloseAction(UIViewController *owner);
 NSString *DKDoubleTapCommentDiagnostics(void);
