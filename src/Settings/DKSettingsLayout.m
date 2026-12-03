@@ -95,6 +95,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyTopChannels, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyTopBarAlpha, @"ic_eyeslash_outlined_20"),
         ]),
+        DKSection(@"侧边栏", @[
+            DKRow(DKKeyHideSidebarRecentApps, @"ic_module_outlined_20"),
+            DKRow(DKKeyHideSidebarRecentUsers, @"ic_user_outlined_20"),
+        ]),
         DKSection(@"未读红点", @[
             DKRow(DKKeyTabBarRemoveBadge, @"ic_bellslash_outlined"),
             DKRow(DKKeyTopBarRemoveBadge, @"ic_bellslash_outlined"),
@@ -422,6 +426,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyProgressTimeStyle, @"ic_clock_outlined_20"),
             DKRow(DKKeyBlockFeedNowPlaying, @"ic_playbackquaver_outlined"),
             DKRow(DKKeyBackgroundListen, @"ic_playbackquaver_outlined"),
+            DKRow(DKKeyAutoPlay, @"ic_playerarrow_outlined"),
             DKPage(@"发布时间与地区", @"ic_clock_outlined_20", @[
                 DKSection(@"显示内容", @[
                     DKRow(DKKeyPublishTimeEnabled, @"ic_clock_outlined_20"),
@@ -483,37 +488,39 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyFloatSpeedButtonSize, @"ic_module_outlined_20"),
                     DKRow(DKKeyFloatSpeedButtonShowX, @"ic_text_outlined_20"),
                 ]),
-                DKSection(@"一键清屏按钮", @[
-                    DKRow(DKKeyFloatClearButton, @"ic_switch_outlined"),
-                    DKRow(DKKeyFloatClearButtonSize, @"ic_module_outlined_20"),
+            ]),
+        ]),
+        DKSection(@"直播", @[
+            DKPage(@"直播设置", @"ic_tv_outlined_20", @[
+                DKSection(@"画质与人数", @[
+                    DKRow(DKKeyLiveQuality, @"ic_video_outlined_20"),
+                    DKRow(DKKeyLiveRealCount, @"ic_user_outlined_20"),
                 ]),
-                DKSection(@"清屏范围", @[
-                    DKRow(DKKeyClearHideDanmaku, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyClearHideProgress, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyClearHideStoryProgress, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyClearHideChapter, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyClearHideTabBar, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyClearHideSpeedButton, @"ic_eyeslash_outlined_20"),
+                DKSection(@"直播间界面", @[
+                    DKRow(DKKeyHideLiveView, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveGIF, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveCapsule, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLivePlayground, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveRoomClose, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveRoomFullscreen, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveRoomClear, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveRoomMirroring, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveDiscovery, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveDetail, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveGoods, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveLikeAnimation, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveEnterEffect, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveDanmaku, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyHideLiveHotMessage, @"ic_eyeslash_outlined_20"),
+                ]),
+                DKSection(@"直播行为", @[
+                    DKRow(DKKeyLiveDisableAutoEnter, @"ic_switch_outlined"),
+                    DKRow(DKKeyLiveDisableAutoHideTag, @"ic_switch_outlined"),
                 ]),
             ]),
         ]),
         DKSection(@"手势", @[
             DKRow(DKKeyDoubleTapOpenComment, @"ic_comment_outlined_20"),
-            DKPage(@"双击菜单", @"ic_squaresplit_outlined_20", @[
-                DKSection(@"菜单", @[
-                    DKRow(DKKeyDoubleTapMenuEnabled, @"ic_switch_outlined"),
-                    DKRow(DKKeyDisableDoubleTapLike, @"ic_thumbsdown_outlined_20"),
-                ]),
-                DKSection(@"菜单项目", @[
-                    DKRow(DKKeyDoubleTapActionDownload, @"ic_boxarrowdown_outlined"),
-                    DKRow(DKKeyDoubleTapActionDownloadAudio, @"ic_quaver_outlined_20"),
-                    DKRow(DKKeyDoubleTapActionCopyDescription, @"ic_text_outlined_20"),
-                    DKRow(DKKeyDoubleTapActionComment, @"ic_comment_outlined_20"),
-                    DKRow(DKKeyDoubleTapActionShare, @"ic_share_outlined"),
-                    DKRow(DKKeyDoubleTapActionLike, @"ic_thumbsup_outlined_20"),
-                    DKRow(DKKeyDoubleTapActionDislike, @"ic_module_outlined_20"),
-                ]),
-            ]),
             DKRow(DKKeyLongPressCopyNickname, @"ic_user_outlined_20"),
             DKRow(DKKeyLongPressCopyDescription, @"ic_text_outlined_20"),
         ]),
@@ -579,16 +586,6 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"高级", @[
             DKRow(DKKeyAdjustRangeExtended, @"ic_fullscreen_outlined_16"),
-        ]),
-        DKSection(@"ABTest", @[
-            DKPage(@"ABTest 配置", @"ic_gearsimplify_outlined_20", @[
-                DKSectionWithFooter(@"服务端配置", @"本地配置文件位于抖音沙盒 Documents/DYKiller/abtest_data_fixed.json，可用「文件」App 放入或由远程模式自动下载。", @[
-                    DKRow(DKKeyABTestBlockEnabled, @"ic_eyeslash_outlined_20"),
-                    DKRow(DKKeyABTestMode, @"ic_module_outlined_20"),
-                    DKRow(DKKeyABTestRemoteURL, @"ic_text_outlined_20"),
-                    DKRow(DKKeyABTestCheckUpdate, @"ic_circlearrowin_outlined_20"),
-                ]),
-            ]),
         ]),
     ]);
 
