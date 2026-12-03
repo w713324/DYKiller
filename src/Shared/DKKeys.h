@@ -485,4 +485,79 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";
 
+#pragma mark - 功能组：播放倍速（阶段一并入 DYYY）
+
+// 默认倍速（单选，整数下标）：倍速表 0.75/1.0/1.25/1.5/2.0/2.5/3.0，默认下标 1（1.0 倍＝不干预）。
+static NSString *const DKKeyDefaultSpeed = @"DYKillerDefaultSpeed";
+// 长按倍速（单选，整数下标）：同一张倍速表，默认下标 4（2.0 倍，与 DYYY 未设置时的回退一致）。
+static NSString *const DKKeyLongPressSpeed = @"DYKillerLongPressSpeed";
+// 长按手势倍速：长按时按手指横向滑动实时调整长按倍速。
+static NSString *const DKKeyLongPressSpeedGesture = @"DYKillerLongPressSpeedGesture";
+// 自动恢复默认倍速：新视频准备播放时把快捷倍速下标复位为 0。
+static NSString *const DKKeyAutoRestoreSpeed = @"DYKillerAutoRestoreSpeed";
+// 快捷倍速数值（文本）：逗号分隔的倍速列表，悬浮按钮点按时按此列表循环。
+static NSString *const DKKeySpeedOptions = @"DYKillerSpeedOptions";
+// 当前快捷倍速下标（运行时状态，不属于设置项）：写入 DKKeySpeedOptions 解析出的列表。
+static NSString *const DKKeySpeedCurrentIndex = @"DYKillerSpeedCurrentIndex";
+
+#pragma mark - 功能组：悬浮按钮（阶段一并入 DYYY）
+
+// 悬浮快捷倍速按钮总开关。
+static NSString *const DKKeyFloatSpeedButton = @"DYKillerFloatSpeedButton";
+// 倍速按钮标题带「x」后缀。
+static NSString *const DKKeyFloatSpeedButtonShowX = @"DYKillerFloatSpeedButtonShowX";
+// 倍速按钮边长（整数，pt）。
+static NSString *const DKKeyFloatSpeedButtonSize = @"DYKillerFloatSpeedButtonSize";
+// 倍速按钮锁定状态与位置（运行时状态，不属于设置项）：中心点占所属视图宽高的比例。
+static NSString *const DKKeyFloatSpeedButtonLocked = @"DYKillerFloatSpeedButtonLocked";
+static NSString *const DKKeyFloatSpeedButtonCenterX = @"DYKillerFloatSpeedButtonCenterX";
+static NSString *const DKKeyFloatSpeedButtonCenterY = @"DYKillerFloatSpeedButtonCenterY";
+// 悬浮一键清屏按钮总开关。
+static NSString *const DKKeyFloatClearButton = @"DYKillerFloatClearButton";
+// 清屏按钮边长（整数，pt）。
+static NSString *const DKKeyFloatClearButtonSize = @"DYKillerFloatClearButtonSize";
+// 清屏按钮锁定状态与位置（运行时状态，不属于设置项）：中心点占所属视图宽高的比例。
+static NSString *const DKKeyFloatClearButtonLocked = @"DYKillerFloatClearButtonLocked";
+static NSString *const DKKeyFloatClearButtonCenterX = @"DYKillerFloatClearButtonCenterX";
+static NSString *const DKKeyFloatClearButtonCenterY = @"DYKillerFloatClearButtonCenterY";
+// 清屏范围（与 DKPlaybackCatalog 的精简模式相互独立，只在清屏生效期间起作用）。
+static NSString *const DKKeyClearHideDanmaku = @"DYKillerClearHideDanmaku";
+static NSString *const DKKeyClearHideProgress = @"DYKillerClearHideProgress";
+static NSString *const DKKeyClearHideStoryProgress = @"DYKillerClearHideStoryProgress";
+static NSString *const DKKeyClearHideChapter = @"DYKillerClearHideChapter";
+static NSString *const DKKeyClearHideTabBar = @"DYKillerClearHideTabBar";
+static NSString *const DKKeyClearHideSpeedButton = @"DYKillerClearHideSpeedButton";
+
+#pragma mark - 功能组：ABTest 配置（阶段一并入 DYYY）
+
+// 阻止服务端 ABTest 配置：开启后服务端的全量/增量更新与拉取结果被拦截，本地固定配置接管。
+static NSString *const DKKeyABTestBlockEnabled = @"DYKillerABTestBlockEnabled";
+// 配置模式（单选，整数）：0「跟随配置文件」/ 1「强制替换」/ 2「远程模式」。远程模式启动时自动检查更新。
+static NSString *const DKKeyABTestMode = @"DYKillerABTestMode";
+// 远程配置文件地址（文本）：仅接受 https。
+static NSString *const DKKeyABTestRemoteURL = @"DYKillerABTestRemoteURL";
+// 「立即检查远程更新」动作项的标识（不写值）。
+static NSString *const DKKeyABTestCheckUpdate = @"DYKillerABTestCheckUpdate";
+
+#pragma mark - 功能组：双击菜单（阶段一并入 DYYY）
+
+// 双击菜单总开关：与「双击打开评论」共用 DK 的双击分发，菜单开启时双击先弹菜单。
+static NSString *const DKKeyDoubleTapMenuEnabled = @"DYKillerDoubleTapMenuEnabled";
+// 禁用双击点赞：吞掉原生双击点赞手势（与双击分发相互独立）。
+static NSString *const DKKeyDisableDoubleTapLike = @"DYKillerDisableDoubleTapLike";
+// 菜单项目开关：与 DYYY 一致，未设置过时视为开启，首次拨动后按存值。
+static NSString *const DKKeyDoubleTapActionDownload = @"DYKillerDoubleTapActionDownload";
+static NSString *const DKKeyDoubleTapActionDownloadAudio = @"DYKillerDoubleTapActionDownloadAudio";
+static NSString *const DKKeyDoubleTapActionCopyDescription = @"DYKillerDoubleTapActionCopyDescription";
+static NSString *const DKKeyDoubleTapActionComment = @"DYKillerDoubleTapActionComment";
+static NSString *const DKKeyDoubleTapActionShare = @"DYKillerDoubleTapActionShare";
+static NSString *const DKKeyDoubleTapActionLike = @"DYKillerDoubleTapActionLike";
+static NSString *const DKKeyDoubleTapActionDislike = @"DYKillerDoubleTapActionDislike";
+
+#pragma mark - 功能组：后台听视频（阶段一并入 DYYY）
+
+// 后台听视频：把「听视频」状态改写为可后台播放的状态。与「屏蔽后台播放信息」方向相反，
+// 两者作用在不同的方法上，可同时存在；本开关默认关。
+static NSString *const DKKeyBackgroundListen = @"DYKillerBackgroundListen";
+
 #endif /* DKKeys_h */
