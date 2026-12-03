@@ -1,6 +1,5 @@
 // DKDoubleTapComment.xm — 原生双击入口接入评论操作，按当前页面去重并记录诊断。
 #import "DKDoubleTapComment.h"
-#import "DKDoubleTapMenu.h"
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -140,13 +139,8 @@ static BOOL DKTapCommentActive(UIViewController *owner) {
     return view.window && !view.hidden && view.alpha > 0.01;
 }
 
-BOOL DKDoubleTapAnyEnabled(void) {
-    return DKPrefBool(DKKeyDoubleTapOpenComment) || DKPrefBool(DKKeyDoubleTapMenuEnabled);
-}
-
-static BOOL DKTapOpen(UIViewController *owner, id model, dispatch_block_t action, BOOL gated) {
-    if (!NSThread.isMainThread) return NO;
-    if (gated && !DKPrefBool(DKKeyDoubleTapOpenComment)) return NO;
+BOOL DKDoubleTapCommentOpen(UIViewController *owner, id model, dispatch_block_t action) {
+    if (!NSThread.isMainThread || !DKPrefBool(DKKeyDoubleTapOpenComment)) return NO;
     if (!owner || !model || !action) { DKDoubleTapCommentMissing(); return NO; }
     if (objc_getAssociatedObject(owner, &kDKTapPendingKey)) {
         gDKTapDuplicates++;
@@ -178,23 +172,15 @@ static BOOL DKTapOpen(UIViewController *owner, id model, dispatch_block_t action
     return YES;
 }
 
-BOOL DKDoubleTapCommentOpen(UIViewController *owner, id model, dispatch_block_t action) {
-    return DKTapOpen(owner, model, action, YES);
-}
-
-BOOL DKDoubleTapCommentOpenAction(UIViewController *owner, id model, dispatch_block_t action) {
-    return DKTapOpen(owner, model, action, NO);
-}
-
 void DKDoubleTapCommentDispatch(DKDoubleTapCommentEntry entry, id source,
                                dispatch_block_t original, BOOL (^handler)(void)) {
-    if (!DKDoubleTapAnyEnabled()) { original(); return; }
+    if (!DKPrefBool(DKKeyDoubleTapOpenComment)) { original(); return; }
     if (!NSThread.isMainThread) {
         // 队列等待后复查模型对象与 itemID，丢弃复用的回调。
         id model = DKDoubleTapCommentModel(source);
         NSString *itemID = [DKTapItemID(model) copy];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!DKDoubleTapAnyEnabled()) { original(); return; }
+            if (!DKPrefBool(DKKeyDoubleTapOpenComment)) { original(); return; }
             id current = DKDoubleTapCommentModel(source);
             if (!DKDoubleTapCommentModelsMatch(model, current)
                 || (itemID.length && ![itemID isEqualToString:DKTapItemID(current)])) {
@@ -213,9 +199,7 @@ void DKDoubleTapCommentDispatch(DKDoubleTapCommentEntry entry, id source,
 NSString *DKDoubleTapCommentDiagnostics(void) {
     if (!NSThread.isMainThread) return @"诊断需在主线程读取\n";
     NSArray *names = @[@"默认播放器双击", @"默认交互双击", @"Story 双击", @"关联播放器双击", @"关联交互双击", @"听抖音双击"];
-    NSMutableString *out = [NSMutableString stringWithFormat:@"评论开关=%@ 菜单开关=%@\n",
-        DKPrefBool(DKKeyDoubleTapOpenComment) ? @"开启" : @"关闭",
-        DKPrefBool(DKKeyDoubleTapMenuEnabled) ? @"开启" : @"关闭"];
+    NSMutableString *out = [NSMutableString stringWithFormat:@"开关=%@\n", DKPrefBool(DKKeyDoubleTapOpenComment) ? @"开启" : @"关闭"];
     for (NSUInteger i = 0; i < DKDoubleTapCommentEntryCount; i++) {
         [out appendFormat:@"%@：Hook=%@ 命中=%lu\n", names[i],
          gDKTapInstalled[i] ? @"已安装" : @"类或签名不兼容", (unsigned long)gDKTapHits[i]];
@@ -238,15 +222,6 @@ static BOOL DKTapFeedComment(AWEPlayInteractionViewController *controller, id pl
     }
     // 清屏透传原双击。横屏页的双击由横屏页自己的交互处理，不经过这里。
     if (DKDoubleTapCommentBool(controller, @selector(pureMode))) return NO;
-    // 双击菜单（阶段一并入 DYYY）：与 DYYY 的优先级一致——「双击打开评论」开启时它优先，
-    // 菜单只在评论开关关闭时接管；菜单借 DKDoubleTapCommentOpenAction 的去重与页面判定弹出，
-    // 无可用菜单项时落回下面的评论流程。
-    if (DKPrefBool(DKKeyDoubleTapMenuEnabled) && !DKPrefBool(DKKeyDoubleTapOpenComment)
-        && DKDoubleTapMenuHasActions(controller, model)) {
-        return DKDoubleTapCommentOpenAction(controller, model, ^{
-            DKDoubleTapMenuPresent(controller, model);
-        });
-    }
     id panel = DKDoubleTapCommentObject(controller, @selector(panelDelegate));
     if (!DKDoubleTapCommentMethod(object_getClass(panel), @selector(performCommentAction), "v")) {
         DKDoubleTapCommentMissing();
@@ -273,8 +248,7 @@ static BOOL DKTapFeedComment(AWEPlayInteractionViewController *controller, id pl
 %hook AWEPlayInteractionViewController
 - (void)onVideoPlayerViewDoubleClicked:(id)event {
     DKDoubleTapCommentDispatch(DKDoubleTapCommentFeedInteraction, self, ^{
-        // 禁用双击点赞（阶段一并入 DYYY）：不新增 Hook，只在分发回退到原生时吞掉。
-        if (!DKPrefBool(DKKeyDisableDoubleTapLike)) %orig;
+        %orig;
     }, ^BOOL{
         return DKTapFeedComment(self, nil);
     });
@@ -294,46 +268,9 @@ static BOOL DKTapFeedComment(AWEPlayInteractionViewController *controller, id pl
 %end
 %end
 
-/// 双击菜单项目开关：与 DYYY 一致，未写入过时开关显示为开启，首次拨动后按存值。
-static AWESettingItemModel *DKTapMenuActionItem(NSString *key, NSString *title, NSString *detail) {
-    AWESettingItemModel *item = DKMakeSwitch(key, title, detail);
-    if (![[NSUserDefaults standardUserDefaults] objectForKey:key]) {
-        item.isSwitchOn = YES;
-    }
-    return item;
-}
-
 %ctor {
     DKSettingsRegister(DKKeyDoubleTapOpenComment, ^AWESettingItemModel *{
         return DKMakeSwitch(DKKeyDoubleTapOpenComment, @"双击打开评论区", @"双击作品打开评论区，替代原双击操作");
-    });
-    DKSettingsRegister(DKKeyDoubleTapMenuEnabled, ^AWESettingItemModel *{
-        return DKMakeSwitch(DKKeyDoubleTapMenuEnabled, @"双击弹出菜单",
-                            @"双击作品弹出操作菜单（保存媒体、复制文案、打开评论等，项目在「双击菜单」子页里配置）。与「双击打开评论区」同时开启时，双击直接打开评论区。");
-    });
-    DKSettingsRegister(DKKeyDisableDoubleTapLike, ^AWESettingItemModel *{
-        return DKMakeSwitch(DKKeyDisableDoubleTapLike, @"禁用双击点赞", @"双击不再触发点赞（不影响双击打开评论区与双击菜单）。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionDownload, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionDownload, @"保存媒体", @"菜单里显示保存视频/图片/实况（走「媒体保存」管线）。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionDownloadAudio, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionDownloadAudio, @"保存音频", @"菜单里显示保存作品的背景音乐。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionCopyDescription, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionCopyDescription, @"复制文案", @"菜单里显示复制作品文案。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionComment, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionComment, @"打开评论", @"菜单里显示打开评论区。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionShare, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionShare, @"分享视频", @"菜单里显示打开分享面板。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionLike, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionLike, @"点赞视频", @"菜单里显示点赞当前作品。");
-    });
-    DKSettingsRegister(DKKeyDoubleTapActionDislike, ^AWESettingItemModel *{
-        return DKTapMenuActionItem(DKKeyDoubleTapActionDislike, @"长按面板", @"菜单里显示打开作品的长按面板。");
     });
     Class feed = NSClassFromString(@"AWEPlayInteractionViewController");
     if (![feed isSubclassOfClass:UIViewController.class]
