@@ -1,7 +1,6 @@
 // DKFloatSpeedButton.m — 悬浮快捷倍速按钮（自 DYYYFloatSpeedButton.m 移植）。
 #import "DKFloatSpeedButton.h"
 #import "DKFloatButtons.h"
-#import "DKFloatClearButton.h"
 #import "DKKeys.h"
 #import "DKPlaybackSpeed.h"
 #import "DKUtils.h"
@@ -27,13 +26,8 @@ static void DKApplyHiddenState(UIView *button, BOOL hidden) {
 }
 
 static BOOL DKShouldHideSpeedButton(void) {
-    if (DKFloatClearButtonIsActive()) {
-        if (DKPrefBool(DKKeyClearHideSpeedButton)) return YES;
-        return DKFloatSpeedButtonForceHidden();
-    }
     if (!DKFloatOverlayInteractionVisible()) return YES;
     if (DKFloatOverlayCommentVisible()) return YES;
-    if (DKFloatSpeedButtonForceHidden()) return YES;
     return NO;
 }
 
