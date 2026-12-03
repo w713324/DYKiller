@@ -103,14 +103,21 @@ BOOL DKPlaybackSpeedApplyToCurrentHierarchy(CGFloat speed) {
     if (!root) return NO;
 
     BOOL applied = NO;
+    // 两个播放控制器类必须在运行时解析（NSClassFromString），不能直接写 ClassName.class：
+    // 链接时不存在 _OBJC_CLASS_$_AWEAwemePlayVideoViewController / _OBJC_CLASS_$_AWEDPlayerFeedPlayerViewController
+    // 符号（41.2.0 二进制里无此二类，DYYY 原版亦用 %c/NSClassFromString 运行时查找）。
+    Class playVCClass1 = NSClassFromString(@"AWEAwemePlayVideoViewController");
+    Class playVCClass2 = NSClassFromString(@"AWEDPlayerFeedPlayerViewController");
     Class mergeClass = NSClassFromString(@"AWEDPlayerViewController_Merge");
     for (UIViewController *controller in DKPlaybackSpeedControllersInHierarchy(root)) {
-        if ([controller isKindOfClass:AWEAwemePlayVideoViewController.class]) {
-            [(AWEAwemePlayVideoViewController *)controller setVideoControllerPlaybackRate:(float)speed];
+        if (playVCClass1 && [controller isKindOfClass:playVCClass1]) {
+            ((void (*)(id, SEL, float))objc_msgSend)(controller,
+                                                     @selector(setVideoControllerPlaybackRate:), (float)speed);
             applied = YES;
         }
-        if ([controller isKindOfClass:AWEDPlayerFeedPlayerViewController.class]) {
-            [(AWEDPlayerFeedPlayerViewController *)controller setVideoControllerPlaybackRate:(float)speed];
+        if (playVCClass2 && [controller isKindOfClass:playVCClass2]) {
+            ((void (*)(id, SEL, float))objc_msgSend)(controller,
+                                                     @selector(setVideoControllerPlaybackRate:), (float)speed);
             applied = YES;
         }
         if (mergeClass && [controller isKindOfClass:mergeClass]) {
