@@ -5,6 +5,7 @@
 #import "DKGlassFlexView.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
+#import "DKPlaybackSpeed.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
 
@@ -768,6 +769,10 @@ static void DKNotiRefreshVisible(void) {
 %hook UILabel
 
 - (void)setText:(NSString *)text {
+    // 长按倍速标签改写（阶段一并入 DYYY）：宿主是 AFDFastSpeedView 时，先把文案里的倍速数字
+    // 换成当前长按倍速再走原逻辑；不适用时 DKPlaybackSpeedRewriteLabelText 返回 nil，原样透传。
+    NSString *rewritten = DKPlaybackSpeedRewriteLabelText(text, self.superview);
+    if (rewritten) text = rewritten;
     %orig;
     if (DKNotiEnabled() && DKNotiIsHintText(text) && DKNotiCommonOf(self)) {
         DKNotiHideHintLabel(self);
