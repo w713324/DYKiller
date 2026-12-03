@@ -512,52 +512,67 @@ static NSString *const DKKeyFloatSpeedButtonSize = @"DYKillerFloatSpeedButtonSiz
 static NSString *const DKKeyFloatSpeedButtonLocked = @"DYKillerFloatSpeedButtonLocked";
 static NSString *const DKKeyFloatSpeedButtonCenterX = @"DYKillerFloatSpeedButtonCenterX";
 static NSString *const DKKeyFloatSpeedButtonCenterY = @"DYKillerFloatSpeedButtonCenterY";
-// 悬浮一键清屏按钮总开关。
-static NSString *const DKKeyFloatClearButton = @"DYKillerFloatClearButton";
-// 清屏按钮边长（整数，pt）。
-static NSString *const DKKeyFloatClearButtonSize = @"DYKillerFloatClearButtonSize";
-// 清屏按钮锁定状态与位置（运行时状态，不属于设置项）：中心点占所属视图宽高的比例。
-static NSString *const DKKeyFloatClearButtonLocked = @"DYKillerFloatClearButtonLocked";
-static NSString *const DKKeyFloatClearButtonCenterX = @"DYKillerFloatClearButtonCenterX";
-static NSString *const DKKeyFloatClearButtonCenterY = @"DYKillerFloatClearButtonCenterY";
-// 清屏范围（与 DKPlaybackCatalog 的精简模式相互独立，只在清屏生效期间起作用）。
-static NSString *const DKKeyClearHideDanmaku = @"DYKillerClearHideDanmaku";
-static NSString *const DKKeyClearHideProgress = @"DYKillerClearHideProgress";
-static NSString *const DKKeyClearHideStoryProgress = @"DYKillerClearHideStoryProgress";
-static NSString *const DKKeyClearHideChapter = @"DYKillerClearHideChapter";
-static NSString *const DKKeyClearHideTabBar = @"DYKillerClearHideTabBar";
-static NSString *const DKKeyClearHideSpeedButton = @"DYKillerClearHideSpeedButton";
-
-#pragma mark - 功能组：ABTest 配置（阶段一并入 DYYY）
-
-// 阻止服务端 ABTest 配置：开启后服务端的全量/增量更新与拉取结果被拦截，本地固定配置接管。
-static NSString *const DKKeyABTestBlockEnabled = @"DYKillerABTestBlockEnabled";
-// 配置模式（单选，整数）：0「跟随配置文件」/ 1「强制替换」/ 2「远程模式」。远程模式启动时自动检查更新。
-static NSString *const DKKeyABTestMode = @"DYKillerABTestMode";
-// 远程配置文件地址（文本）：仅接受 https。
-static NSString *const DKKeyABTestRemoteURL = @"DYKillerABTestRemoteURL";
-// 「立即检查远程更新」动作项的标识（不写值）。
-static NSString *const DKKeyABTestCheckUpdate = @"DYKillerABTestCheckUpdate";
-
-#pragma mark - 功能组：双击菜单（阶段一并入 DYYY）
-
-// 双击菜单总开关：与「双击打开评论」共用 DK 的双击分发，菜单开启时双击先弹菜单。
-static NSString *const DKKeyDoubleTapMenuEnabled = @"DYKillerDoubleTapMenuEnabled";
-// 禁用双击点赞：吞掉原生双击点赞手势（与双击分发相互独立）。
-static NSString *const DKKeyDisableDoubleTapLike = @"DYKillerDisableDoubleTapLike";
-// 菜单项目开关：与 DYYY 一致，未设置过时视为开启，首次拨动后按存值。
-static NSString *const DKKeyDoubleTapActionDownload = @"DYKillerDoubleTapActionDownload";
-static NSString *const DKKeyDoubleTapActionDownloadAudio = @"DYKillerDoubleTapActionDownloadAudio";
-static NSString *const DKKeyDoubleTapActionCopyDescription = @"DYKillerDoubleTapActionCopyDescription";
-static NSString *const DKKeyDoubleTapActionComment = @"DYKillerDoubleTapActionComment";
-static NSString *const DKKeyDoubleTapActionShare = @"DYKillerDoubleTapActionShare";
-static NSString *const DKKeyDoubleTapActionLike = @"DYKillerDoubleTapActionLike";
-static NSString *const DKKeyDoubleTapActionDislike = @"DYKillerDoubleTapActionDislike";
 
 #pragma mark - 功能组：后台听视频（阶段一并入 DYYY）
 
 // 后台听视频：把「听视频」状态改写为可后台播放的状态。与「屏蔽后台播放信息」方向相反，
 // 两者作用在不同的方法上，可同时存在；本开关默认关。
 static NSString *const DKKeyBackgroundListen = @"DYKillerBackgroundListen";
+
+#pragma mark - 功能组：自动播放（修订阶段并入 DYYY）
+
+// 自动播放总开关：强制打开抖音原生的「iPhone 自动播放」能力开关（信息流自动连播），
+// 与 DYYY 一致，只把原生门控方法的返回值改写为 YES，不自建连播逻辑。默认关。
+static NSString *const DKKeyAutoPlay = @"DYKillerAutoPlay";
+
+#pragma mark - 功能组：直播（修订阶段并入 DYYY）
+
+// 默认直播画质（单选，整数下标）：0 自动（不干预）/ 1 蓝光帧彩 / 2 蓝光 / 3 超清 / 4 高清 / 5 标清。
+// DYYY 原用画质名字符串存值，DK 改整数下标，与倍速单选一致；无对应画质时按 DYYY 语义向下找低一级。
+static NSString *const DKKeyLiveQuality = @"DYKillerLiveQuality";
+// 直播真实人数：把直播间在线人数的格式化文案（万/亿）换成真实数值。默认关。
+static NSString *const DKKeyLiveRealCount = @"DYKillerLiveRealCount";
+// 禁用自动进入直播：关掉直播引导元素的自动进房。默认关。
+static NSString *const DKKeyLiveDisableAutoEnter = @"DYKillerLiveDisableAutoEnter";
+// 禁止直播标签收缩：让直播页顶部标签的自动隐藏定时器失效。默认关。
+static NSString *const DKKeyLiveDisableAutoHideTag = @"DYKillerLiveDisableAutoHideTag";
+// 直播间界面隐藏（与 DYYY 的 DYYYHideLive* 一一对应，默认关）：
+// 关注页顶端直播视图。
+static NSString *const DKKeyHideLiveView = @"DYKillerHideLiveView";
+// 动图标签（视频类型标签视图）。
+static NSString *const DKKeyHideLiveGIF = @"DYKillerHideLiveGIF";
+// 直播提示（信息流直播标签与其父视图、直播扩展引导）。
+static NSString *const DKKeyHideLiveCapsule = @"DYKillerHideLiveCapsule";
+// 直播广场入口。
+static NSString *const DKKeyHideLivePlayground = @"DYKillerHideLivePlayground";
+// 直播间关闭按钮。
+static NSString *const DKKeyHideLiveRoomClose = @"DYKillerHideLiveRoomClose";
+// 直播间横屏按钮。
+static NSString *const DKKeyHideLiveRoomFullscreen = @"DYKillerHideLiveRoomFullscreen";
+// 直播间退出清屏按钮。
+static NSString *const DKKeyHideLiveRoomClear = @"DYKillerHideLiveRoomClear";
+// 直播间投屏按钮（仅隐藏按钮本身，不含投屏的网络/VPN/PCDN 逻辑）。
+static NSString *const DKKeyHideLiveRoomMirroring = @"DYKillerHideLiveRoomMirroring";
+// 直播发现（直播页回访条）。
+static NSString *const DKKeyHideLiveDiscovery = @"DYKillerHideLiveDiscovery";
+// 直播热榜入口（动态榜单入口与矩阵入口）。
+static NSString *const DKKeyHideLiveDetail = @"DYKillerHideLiveDetail";
+// 商品推广（电商直播卡片、右下角卡片、氛围视图、活动横幅等）。
+static NSString *const DKKeyHideLiveGoods = @"DYKillerHideLiveGoods";
+// 点赞动画图标。
+static NSString *const DKKeyHideLiveLikeAnimation = @"DYKillerHideLiveLikeAnimation";
+// 进场特效（用户进场视图与视频层进场特效）。
+static NSString *const DKKeyHideLiveEnterEffect = @"DYKillerHideLiveEnterEffect";
+// 滚动弹幕（弹幕综合视图与至臻弹幕视图）。
+static NSString *const DKKeyHideLiveDanmaku = @"DYKillerHideLiveDanmaku";
+// 大家在说（热门消息视图）。
+static NSString *const DKKeyHideLiveHotMessage = @"DYKillerHideLiveHotMessage";
+
+#pragma mark - 功能组：侧边栏（修订阶段并入 DYYY）
+
+// 隐藏侧边栏「常用小程序」模块（moduleID recently_apps_module）。默认关。
+static NSString *const DKKeyHideSidebarRecentApps = @"DYKillerHideSidebarRecentApps";
+// 隐藏侧边栏「常访问的人」模块（moduleID recently_users_module）。默认关。
+static NSString *const DKKeyHideSidebarRecentUsers = @"DYKillerHideSidebarRecentUsers";
 
 #endif /* DKKeys_h */
