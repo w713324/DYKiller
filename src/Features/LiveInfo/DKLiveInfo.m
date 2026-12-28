@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 18:57:20
+// 版本日期: 2026-12-28 19:05:12
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -32,15 +32,9 @@
 // 接口事实借鉴 DYYY（MIT）直播真实人数、DY778（MIT）直播信息模块与 ZDY 直播
 // 数据模块摸到的字段/路径，本文件为独立精简重写，未移植其代码。
 //
-// 胶囊可拖动，位置按比例持久化，且非全屏（竖屏）/全屏（横屏）各记一份、
-// 各自固定：旋转进出全屏时切到该模式上次的位置，互不串扰（0.7.7.12 Zhu
-// 反馈）；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
-// 胶囊挂独立穿透 window（0.7.7.14）：0.7.7.13 挂宿主 window 顶层后
-// 非全屏仍拖不动——竖屏直播互动层/分页手势在同 window 内后加的层会
-// 盖住胶囊或抢走拖动。独立 window（statusBar+1）只在胶囊区域接收
-// 触摸、其余穿透，且拖动走 touches 直接处理（不经手势识别、无祖先
-// 手势竞争）；有 sheet 呈现时 tick 隐藏胶囊，不盖评论等弹层。
-// 胶囊只显示 HH:MM:SS，不写「已播」。
+// 胶囊回归最初样子（0.7.8 Zhu 反馈放弃拖动）：固定在直播间顶部居中、
+// 显示「已播 HH:MM:SS」，不可拖动、不记位置、全屏/非全屏同一固定位；
+// 挂宿主 view，离开直播间（消失/切房/退后台/关房）即隐藏并停表。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
 
 #import <UIKit/UIKit.h>
@@ -53,11 +47,6 @@
 
 static NSString *const DKLIKeyViewerCount = @"DYKillerLiveViewerCount";
 static NSString *const DKLIKeyDuration = @"DYKillerLiveDuration";
-// 非全屏（竖屏）位置沿用旧键（已有拖动位置不丢）；全屏（横屏）单独一份。
-static NSString *const DKLIKeyPosX = @"DYKillerLiveInfoPosX";
-static NSString *const DKLIKeyPosY = @"DYKillerLiveInfoPosY";
-static NSString *const DKLIKeyFullPosX = @"DYKillerLiveInfoFullPosX";
-static NSString *const DKLIKeyFullPosY = @"DYKillerLiveInfoFullPosY";
 
 #pragma mark - 安全读取小工具
 
@@ -286,58 +275,12 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 #pragma mark - 时长胶囊与状态
 
-// 胶囊本体只有 28pt 高，触摸区外扩 10pt 好拖（视觉不变）。
-// 拖动走 touches 直接回调（window 坐标），不经手势识别：竖屏直播的
-// 分页/互动手势曾抢走 pan 导致拖不动（0.7.7.13 真机反馈）。
-@interface DKLILiveCapsuleView : UIView
-@property(nonatomic, copy) void (^touchBegan)(CGPoint point);
-@property(nonatomic, copy) void (^touchMoved)(CGPoint point);
-@property(nonatomic, copy) void (^touchEnded)(void);
-@end
-@implementation DKLILiveCapsuleView
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return nil;
-    return CGRectContainsPoint(CGRectInset(self.bounds, -10, -10), point) ? self : nil;
-}
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.touchBegan) self.touchBegan([touches.anyObject locationInView:nil]);
-}
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.touchMoved) self.touchMoved([touches.anyObject locationInView:nil]);
-}
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.touchEnded) self.touchEnded();
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.touchEnded) self.touchEnded();
-}
-@end
-
-// 独立穿透 window：只在胶囊（外扩 10pt）区域接收触摸，其余全部穿透
-// 到抖音自己的 window；层级在状态栏之上、系统弹窗之下。
-@interface DKLIPassthroughWindow : UIWindow
-@property(nonatomic, weak) UIView *target;
-@end
-@implementation DKLIPassthroughWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *target = self.target;
-    if (!target || target.hidden || target.alpha <= 0.01 ||
-        !target.userInteractionEnabled) return nil;
-    return CGRectContainsPoint(CGRectInset(target.frame, -10, -10), point)
-               ? target : nil;
-}
-@end
-
 @interface DKLILiveInfoState : NSObject
 @property(nonatomic, weak) UIViewController *host;
 @property(nonatomic, strong) UIView *capsule;
-@property(nonatomic, strong) DKLIPassthroughWindow *overlayWindow;
-@property(nonatomic) CGPoint dragStartPoint;
-@property(nonatomic) CGPoint dragStartOrigin;
 @property(nonatomic, strong) UILabel *label;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) BOOL active;
-@property(nonatomic) BOOL dragging;
 @property(nonatomic, copy) NSString *roomID;
 @property(nonatomic, weak) id model;
 // 网络兜底人数（trueValue 停滞时回填原生位）。
@@ -351,20 +294,17 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 - (void)deactivate;
 - (void)tick;
 - (void)layoutCapsule;
-@property(nonatomic, readonly) BOOL isFullscreen;
 @end
 
 @implementation DKLILiveInfoState
 
 - (void)dealloc {
     [_timer invalidate];
-    _overlayWindow.hidden = YES;
     [_capsule removeFromSuperview];
 }
 
 - (void)hideCapsule {
     self.capsule.hidden = YES;
-    self.overlayWindow.hidden = YES;
 }
 
 - (void)resetRoom {
@@ -390,7 +330,6 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     self.active = NO;
     [self.timer invalidate]; self.timer = nil;
     [self hideCapsule];
-    self.dragging = NO;
 }
 
 - (BOOL)hostVisible {
@@ -407,7 +346,8 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 - (void)ensureCapsule {
     if (self.capsule) return;
-    UIView *capsule = [DKLILiveCapsuleView new];
+    UIView *capsule = [UIView new];
+    capsule.userInteractionEnabled = NO;
     capsule.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.55];
     capsule.layer.cornerCurve = kCACornerCurveContinuous;
     capsule.layer.masksToBounds = YES;
@@ -423,117 +363,20 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     self.capsule = capsule;
     self.label = label;
 
-    __weak typeof(self) weak = self;
-    ((DKLILiveCapsuleView *)capsule).touchBegan = ^(CGPoint point) {
-        DKLILiveInfoState *state = weak;
-        if (!state) return;
-        state.dragging = YES;
-        state.dragStartPoint = point;
-        state.dragStartOrigin = state.capsule.frame.origin;
-    };
-    ((DKLILiveCapsuleView *)capsule).touchMoved = ^(CGPoint point) {
-        DKLILiveInfoState *state = weak;
-        UIView *root = state.overlayWindow;
-        if (!state || !root || !state.dragging) return;
-        CGRect frame = state.capsule.frame;
-        frame.origin.x = MIN(MAX(6, state.dragStartOrigin.x +
-                                        point.x - state.dragStartPoint.x),
-                             MAX(6, root.bounds.size.width - frame.size.width - 6));
-        frame.origin.y = MIN(MAX(6, state.dragStartOrigin.y +
-                                        point.y - state.dragStartPoint.y),
-                             MAX(6, root.bounds.size.height - frame.size.height - 6));
-        state.capsule.frame = frame;
-    };
-    ((DKLILiveCapsuleView *)capsule).touchEnded = ^{
-        DKLILiveInfoState *state = weak;
-        if (!state || !state.dragging) return;
-        state.dragging = NO;
-        [state savePosition];
-    };
 }
 
-// 独立穿透 window（与宿主同 scene）；scene 变了就重建。
-- (DKLIPassthroughWindow *)ensureOverlayWindow {
-    UIWindowScene *scene = self.host.viewIfLoaded.window.windowScene;
-    if (!scene) return nil;
-    if (self.overlayWindow && self.overlayWindow.windowScene != scene) {
-        self.overlayWindow.hidden = YES;
-        self.overlayWindow = nil;
-    }
-    if (!self.overlayWindow) {
-        DKLIPassthroughWindow *window =
-            [[DKLIPassthroughWindow alloc] initWithWindowScene:scene];
-        window.frame = scene.coordinateSpace.bounds;
-        window.windowLevel = UIWindowLevelStatusBar + 1;
-        window.backgroundColor = UIColor.clearColor;
-        window.hidden = YES;
-        self.overlayWindow = window;
-    }
-    return self.overlayWindow;
-}
-
-// 有 sheet/弹层呈现时不显示胶囊（独立 window 层级高，会盖住弹层）。
-- (BOOL)hasPresentedOverlay {
-    for (UIViewController *vc = self.host; vc; vc = vc.parentViewController)
-        if (vc.presentedViewController) return YES;
-    if (self.host.navigationController.presentedViewController) return YES;
-    if (self.host.tabBarController.presentedViewController) return YES;
-    return NO;
-}
-
-// 全屏判定：直播间横屏即全屏（宿主宽>高）；竖屏为非全屏。
-- (BOOL)isFullscreen {
-    UIView *root = self.host.viewIfLoaded;
-    return root && root.bounds.size.width > root.bounds.size.height;
-}
-
-// 按文案定尺寸；位置按全屏/非全屏分别固定：该模式拖过用其持久化比例，
-// 没拖过用该模式默认位（顶部居中；竖屏避开主播信息区下移，全屏贴顶）。
+// 按文案定尺寸；位置固定：宿主顶部居中（安全区下 56pt，避主播信息区），
+// 全屏/非全屏同一固定位，不可拖动、不记位置。
 - (void)layoutCapsule {
     UIView *root = self.host.viewIfLoaded;
-    UIView *container = self.overlayWindow ?: self.capsule.superview;
-    if (!root || !container || !self.capsule || self.dragging) return;
-    if (self.overlayWindow.windowScene)
-        self.overlayWindow.frame =
-            self.overlayWindow.windowScene.coordinateSpace.bounds;
-    CGSize text = [self.label sizeThatFits:CGSizeMake(container.bounds.size.width - 40, 20)];
+    if (!root || !self.capsule) return;
+    CGSize text = [self.label sizeThatFits:CGSizeMake(root.bounds.size.width - 40, 20)];
     CGSize size = CGSizeMake(ceil(text.width) + 24, 28);
     self.label.frame = CGRectMake(12, 0, size.width - 24, size.height);
     self.capsule.layer.cornerRadius = size.height / 2;
-
-    CGRect bounds = container.bounds;
-    CGFloat maxX = MAX(6, bounds.size.width - size.width - 6);
-    CGFloat maxY = MAX(6, bounds.size.height - size.height - 6);
-    BOOL full = [self isFullscreen];
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSNumber *px = [defaults objectForKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
-    NSNumber *py = [defaults objectForKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
-    CGFloat x, y;
-    if ([px isKindOfClass:NSNumber.class] && [py isKindOfClass:NSNumber.class]) {
-        x = 6 + MIN(1, MAX(0, px.doubleValue)) * (maxX - 6);
-        y = 6 + MIN(1, MAX(0, py.doubleValue)) * (maxY - 6);
-    } else {
-        x = (bounds.size.width - size.width) / 2;
-        y = root.window.safeAreaInsets.top + (full ? 12 : 56);
-    }
-    x = MIN(maxX, MAX(6, x));
-    y = MIN(maxY, MAX(6, y));
+    CGFloat x = (root.bounds.size.width - size.width) / 2;
+    CGFloat y = root.safeAreaInsets.top + 56;
     self.capsule.frame = CGRectMake(round(x), round(y), size.width, size.height);
-}
-
-// 拖到哪只记当前模式（全屏/非全屏各一份），另一模式位置不受影响。
-- (void)savePosition {
-    UIView *root = self.overlayWindow;
-    if (!root || !self.capsule) return;
-    CGRect frame = self.capsule.frame;
-    CGFloat spanX = MAX(1, root.bounds.size.width - frame.size.width - 12);
-    CGFloat spanY = MAX(1, root.bounds.size.height - frame.size.height - 12);
-    BOOL full = [self isFullscreen];
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setDouble:MIN(1, MAX(0, (frame.origin.x - 6) / spanX))
-                 forKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
-    [defaults setDouble:MIN(1, MAX(0, (frame.origin.y - 6) / spanY))
-                 forKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
 }
 
 - (void)maybeFetch {
@@ -618,24 +461,22 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     NSString *text;
     if (self.startTime > 0) {
         long long elapsed = MAX(0, (long long)(now - self.startTime));
-        text = [NSString stringWithFormat:@"%02lld:%02lld:%02lld",
+        text = [NSString stringWithFormat:@"已播 %02lld:%02lld:%02lld",
                 elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60];
     } else {
-        text = @"--:--:--";
+        text = @"已播 --:--:--";
     }
 
-    if ([self hasPresentedOverlay]) { [self hideCapsule]; return; }
     [self ensureCapsule];
-    DKLIPassthroughWindow *window = [self ensureOverlayWindow];
-    if (!window) { [self hideCapsule]; return; }
-    if (self.capsule.superview != window) [window addSubview:self.capsule];
-    window.target = self.capsule;
+    UIView *root = self.host.viewIfLoaded;
+    if (!root) { [self hideCapsule]; return; }
+    if (self.capsule.superview != root) [root addSubview:self.capsule];
     if (![self.label.text isEqual:text]) {
         self.label.text = text;
         self.capsule.accessibilityLabel = text;
     }
     self.capsule.hidden = NO;
-    window.hidden = NO;
+    [root bringSubviewToFront:self.capsule];
     [self layoutCapsule];
 }
 
@@ -666,7 +507,7 @@ static void DKLIViewDidAppear(id self_, SEL _cmd, BOOL animated) {
     if (DKLIOrigViewDidAppear) ((void (*)(id, SEL, BOOL))DKLIOrigViewDidAppear)(self_, _cmd, animated);
     [DKLIState(self_, YES) activate];
 }
-// 旋转进出全屏时 bounds 变化即重排胶囊到该模式固定位，不等 1 秒 tick。
+// 旋转时 bounds 变化即把胶囊重排回顶部固定位，不等 1 秒 tick。
 static void DKLIViewDidLayoutSubviews(id self_, SEL _cmd) {
     if (DKLIOrigViewDidLayoutSubviews)
         ((void (*)(id, SEL))DKLIOrigViewDidLayoutSubviews)(self_, _cmd);
