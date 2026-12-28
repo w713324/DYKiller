@@ -79,8 +79,10 @@ static NSString *ZREBoxID(id model) {
 // 文案是否带付费/条件信号（命中即否决）
 static BOOL ZRETextVeto(NSString *compact) {
     if (!compact.length) return NO;
-    if (ZREContainsAny(compact, @[@"付费", @"支付", @"充值", @"送礼", @"送小心心", @"送人气票",
-                                  @"赠送", @"消耗", @"扣除", @"购买", @"花费", @"开通",
+    // 付费信号否决（花钱不参与）；「免费参与/免费领取」不含下列词，不误伤
+    if (ZREContainsAny(compact, @[@"付费", @"付费参与", @"支付", @"充值", @"送礼", @"送出",
+                                  @"小心心", @"人气票", @"1钻", @"一钻", @"钻石", @"抖币",
+                                  @"打赏", @"赠送", @"消耗", @"扣除", @"购买", @"花费", @"开通",
                                   @"粉丝团", @"灯牌", @"关注后", @"需关注", @"任务", @"口令",
                                   @"分享后", @"评论后", @"观看满", @"邀请", @"等级", @"门槛",
                                   @"非免费", @"不免费"]))
@@ -332,7 +334,9 @@ static void ZREWebClaim(UIView *root, void (^done)(NSString *state)) {
     if (!web) { done(@"none"); return; }
     NSString *js = @"(function(){"
         "var body=(document.body?document.body.innerText:'').replace(/\\s+/g,'');"
-        "var veto=['付费','支付','送礼','送人气票','粉丝团','灯牌','需关注','任务','口令','非免费'];"
+        "var veto=['付费','付费参与','支付','充值','送礼','送出','小心心','人气票','1钻','一钻',"
+        "'钻石','抖币','打赏','赠送','消耗','扣除','购买','花费','开通','粉丝团','灯牌',"
+        "'需关注','关注后','任务','口令','分享后','评论后','观看满','邀请','等级','门槛','非免费','不免费'];"
         "for(var i=0;i<veto.length;i++)if(body.indexOf(veto[i])>=0)return 'veto';"
         "if(body.indexOf('需')>=0&&(body.indexOf('钻')>=0||body.indexOf('抖币')>=0))return 'veto';"
         "if(body.indexOf('已领取')>=0||body.indexOf('已抢到')>=0||body.indexOf('已抢完')>=0)return 'submitted';"
@@ -365,7 +369,7 @@ static void ZREWebClaim(UIView *root, void (^done)(NSString *state)) {
 
 static __weak id ZREStore, ZREFragment, ZREManager;
 static NSArray *ZREQueue;
-static NSMutableSet<NSString *> *ZREHandled; // 本会话已尝试/已跳过的 boxId，防重复点击
+static NSMutableOrderedSet<NSString *> *ZREHandled; // 本会话已尝试/已跳过的 boxId（插入序，淘汰最旧），防重复点击
 static BOOL ZREBusy;
 static NSTimeInterval ZRELastDrive;
 
@@ -376,9 +380,12 @@ static void ZREScheduleDrive(void) {
 }
 
 static void ZREMarkHandled(NSString *box) {
-    if (!ZREHandled) ZREHandled = [NSMutableSet set];
-    if (ZREHandled.count > 256) [ZREHandled removeAllObjects];
+    if (!ZREHandled) ZREHandled = [NSMutableOrderedSet orderedSet];
+    [ZREHandled removeObject:box]; // 刷新为最新，避免当前红包被淘汰后重复点击
     [ZREHandled addObject:box];
+    // 满了只淘汰最旧一半，绝不整表清空（否则已抢/已跳过的红包会重新处理）
+    while (ZREHandled.count > 256)
+        [ZREHandled removeObjectsInRange:NSMakeRange(0, ZREHandled.count / 2)];
 }
 
 // 打开官方面板后轮询扫描；点击/否决/超时后收起我们打开的面板
