@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 19:12:26
+// 版本日期: 2026-12-28 20:22:16
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -166,11 +166,31 @@ static id DKLIRoomModel(UIViewController *host, NSString **roomIDOut) {
     return nil;
 }
 
-// 原生 trueValue 最新一次捕获（DYYY 口径 hook 写入，见文件尾）：
-// 按房间 ID 作用域，只认同房的值，防上下滑切房串房。
+// 原生真实人数状态（DYYY 口径 hook 写入，见文件尾）：一律按
+// fragment 身份 + 房间 ID 双绑定，只认同 fragment 同房的值，
+// 防上下滑切房 / fragment 复用时串房、错恢复。
 static NSString *DKLITrueCount;
 static NSString *DKLITrueRoomID;
 static NSTimeInterval DKLITrueAt;
+static __weak id DKLITrueFragment;
+// fragment 弱引用与最近一次原生约数串：网络兜底回填、开关关时恢复都靠它。
+static __weak id DKLIFragment;
+static NSString *DKLIFragmentRoomID;
+static NSString *DKLINativeVertical;
+static NSString *DKLINativeHorizontal;
+static NSInteger DKLINativeTrueValue;
+static NSString *DKLIAppliedCount;   // 已写回原生位的精确值（去重键含 fragment 身份）
+static NSString *DKLIAppliedRoomID;
+static __weak id DKLIAppliedFragment;
+
+// fragment 换人 / 同 fragment 换房 / fragment 已释放时清掉旧绑定，
+// 旧房的约数串与已应用标记绝不带进新房。
+static void DKLIClearExactState(void) {
+    DKLITrueCount = nil; DKLITrueRoomID = nil; DKLITrueAt = 0; DKLITrueFragment = nil;
+    DKLIFragmentRoomID = nil;
+    DKLINativeVertical = nil; DKLINativeHorizontal = nil; DKLINativeTrueValue = 0;
+    DKLIAppliedCount = nil; DKLIAppliedRoomID = nil; DKLIAppliedFragment = nil;
+}
 
 // 本地开播时间：startTime 优先，其次 liveStartTime / createTime（及下划线版）。
 static NSTimeInterval DKLILocalStart(id model) {
@@ -279,12 +299,12 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 #pragma mark - 时长胶囊与状态
 
-// 胶囊本体：命中区外扩 12pt 好拖，视觉不变。
+// 胶囊本体：命中区只小幅外扩（横 8pt / 纵 5pt）好拖又不抢周边按钮，视觉不变。
 @interface DKLICapsuleView : UIView
 @end
 @implementation DKLICapsuleView
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    return CGRectContainsPoint(CGRectInset(self.bounds, -12, -12), point);
+    return CGRectContainsPoint(CGRectInset(self.bounds, -8, -5), point);
 }
 @end
 
@@ -305,6 +325,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 @property(nonatomic) NSTimeInterval netCountAt;
 @property(nonatomic) NSTimeInterval startTime;      // 已确定开播时刻，0=未知
 @property(nonatomic) BOOL fetching;
+@property(nonatomic) NSUInteger invisibleRetries;
 @property(nonatomic) NSTimeInterval lastFetchAt;
 @property(nonatomic) NSUInteger generation;
 - (void)activate;
@@ -343,10 +364,21 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     [self tick];
 }
 
+- (void)stopTimer {
+    [self.timer invalidate]; self.timer = nil;
+}
+
 - (void)deactivate {
     self.active = NO;
-    [self.timer invalidate]; self.timer = nil;
-    [self hideCapsule];
+    self.invisibleRetries = 0;
+    [self stopTimer];
+    // 直接移除胶囊，不留隐藏残留挂在 window 上；下次进房 ensureCapsule
+    // 重建并按记录位置摆放。拖动中离开一并复位拖动态。
+    self.dragging = NO;
+    [self.capsule removeFromSuperview];
+    self.capsule = nil;
+    self.label = nil;
+    self.placedBounds = CGSizeZero;
 }
 
 - (BOOL)hostVisible {
@@ -389,10 +421,12 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     self.label = label;
 }
 
-// 与直播分页/互动层手势同时识别，拖胶囊不被它们抢走、也不挡它们。
+// 只与直播分页/滚动类 pan 同时识别（拖胶囊不被它们抢走、也不挡它们）；
+// tap / 长按等其余手势不放行，避免胶囊拖动与点击类手势互相串扰。
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
+    return [other isKindOfClass:UIPanGestureRecognizer.class] &&
+           other.view != self.capsule;
 }
 
 - (BOOL)isLandscape:(UIWindow *)window {
@@ -491,6 +525,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     // 本房 trueValue 10 秒内有更新时人数已是真值，不发网络请求（DYYY 零网络口径）；
     // hook 未触发（类/方法变化）或推送停滞时，网络通道自动接管兜底。
     BOOL trueFresh = DKLITrueCount.length && [DKLITrueRoomID isEqual:self.roomID] &&
+                     DKLIFragment && DKLITrueFragment == DKLIFragment &&
                      NSDate.date.timeIntervalSince1970 - DKLITrueAt < 10;
     BOOL wantCount = DKPrefBool(DKLIKeyViewerCount) && !trueFresh;
     BOOL wantStart = DKPrefBool(DKLIKeyDuration) && self.startTime <= 0;
@@ -534,11 +569,35 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     BOOL showCount = DKPrefBool(DKLIKeyViewerCount);
     BOOL showDuration = DKPrefBool(DKLIKeyDuration);
     if (!showCount && !showDuration) {
+        // 两开关全关：停 timer（回房/布局时按开关状态恢复，见 layout 钩子）。
+        // 恢复约数串前先解析当前房，Apply 内部核对房间绑定才写。
+        NSString *current = nil;
+        DKLIRoomModel(self.host, &current);
         [self hideCapsule];
-        DKLIApplyExactCount(nil, nil); // 人数开关关：原生位恢复约数串
+        DKLIApplyExactCount(current, nil);
+        [self stopTimer];
         return;
     }
-    if (![self hostVisible]) { [self hideCapsule]; return; }
+    if (![self hostVisible]) {
+        // 不可见（后台/被盖/上下滑未落定）：停 timer。落定未必触发
+        // layout，故有界延迟重试几次（非空转）；仍不可见则等生命周期/
+        // layout 钩子恢复。
+        [self hideCapsule];
+        [self stopTimer];
+        if (self.invisibleRetries < 5) {
+            self.invisibleRetries++;
+            __weak typeof(self) weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                DKLILiveInfoState *state = weak;
+                if (state.active && !state.timer &&
+                    (DKPrefBool(DKLIKeyViewerCount) || DKPrefBool(DKLIKeyDuration)))
+                    [state activate];
+            });
+        }
+        return;
+    }
+    self.invisibleRetries = 0;
 
     // 当前房间（同 VC 上下滑切房会换模型）：ID 变了就清旧房数据。
     NSString *rid = nil;
@@ -547,6 +606,10 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     if (![rid isEqual:self.roomID]) {
         [self resetRoom];
         self.roomID = rid;
+        // 已应用精确值属于旧房：只清标记，不往新房原生位写任何东西。
+        if (DKLIAppliedRoomID.length && ![DKLIAppliedRoomID isEqual:rid]) {
+            DKLIAppliedCount = nil; DKLIAppliedRoomID = nil; DKLIAppliedFragment = nil;
+        }
     }
     self.model = model;
 
@@ -561,7 +624,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     if (showCount && self.netCount.length &&
         (![DKLITrueRoomID isEqual:rid] || self.netCountAt > DKLITrueAt))
         DKLIApplyExactCount(rid, self.netCount);
-    if (!showCount) DKLIApplyExactCount(nil, nil);
+    if (!showCount) DKLIApplyExactCount(rid, nil);
 
     // 胶囊只显示时长（人数段 0.7.7.8 已去掉）。
     if (!showDuration) { [self hideCapsule]; return; }
@@ -619,12 +682,20 @@ static void DKLIViewDidAppear(id self_, SEL _cmd, BOOL animated) {
     if (DKLIOrigViewDidAppear) ((void (*)(id, SEL, BOOL))DKLIOrigViewDidAppear)(self_, _cmd, animated);
     [DKLIState(self_, YES) activate];
 }
-// 旋转时 bounds 变化即把胶囊重排回顶部固定位，不等 1 秒 tick。
+// 旋转时 bounds 变化即把胶囊重排回记录位置，不等 1 秒 tick；
+// timer 因不可见/全关停掉后，布局恢复且任一开关开时在此重新 activate
+// （tick 内仍会复核可见性，不可见会再次停表，不会空转）。
 static void DKLIViewDidLayoutSubviews(id self_, SEL _cmd) {
     if (DKLIOrigViewDidLayoutSubviews)
         ((void (*)(id, SEL))DKLIOrigViewDidLayoutSubviews)(self_, _cmd);
     DKLILiveInfoState *state = DKLIState(self_, NO);
-    if (state.active && !state.capsule.hidden) [state layoutCapsule];
+    if (!state.active) return;
+    if (!state.timer &&
+        (DKPrefBool(DKLIKeyViewerCount) || DKPrefBool(DKLIKeyDuration))) {
+        [state activate];
+        return;
+    }
+    if (state.capsule && !state.capsule.hidden) [state layoutCapsule];
 }
 static void DKLIViewWillDisappear(id self_, SEL _cmd, BOOL animated) {
     [DKLIState(self_, NO) deactivate];
@@ -681,6 +752,7 @@ static BOOL DKLIInstallOne(Class cls, NSString *selName, IMP imp, IMP *orig,
         char arg[8] = {0};
         method_getArgumentType(m, 2, arg, sizeof(arg));
         if (!strchr(argTypes, arg[0])) return NO;
+        if (arg[0] == '@' && arg[1] == '?') return NO; // 对象不接受 block 编码
     }
     if (argCount == 2) {  // didCloseRoom:closeType: 第二参须为整数型
         char arg[8] = {0};
@@ -704,37 +776,41 @@ static BOOL DKLIInstallOne(Class cls, NSString *selName, IMP imp, IMP *orig,
 
 static IMP DKLIOrigRefreshUserCount;
 
-// fragment 弱引用与最近一次原生约数串：网络兜底回填、开关关时恢复都靠它。
-static __weak id DKLIFragment;
-static NSString *DKLIFragmentRoomID;
-static NSString *DKLINativeVertical;
-static NSString *DKLINativeHorizontal;
-static NSInteger DKLINativeTrueValue;
-static NSString *DKLIAppliedCount;   // 已写回原生位的精确值（去重）
-static NSString *DKLIAppliedRoomID;
-
+// roomID 为调用方当前房：恢复原生约数串前必须核对当前房 == 已应用房
+// == fragment 绑定房（fragment 房未知时至少当前房 == 已应用房且
+// 已应用 fragment 就是当前 fragment），对不上只清标记、绝不往
+// 别的房间的原生位写旧约数串。
 static void DKLIApplyExactCount(NSString *roomID, NSString *count) {
-    if (!DKLIOrigRefreshUserCount || !DKLIFragment) return;
+    if (!DKLIOrigRefreshUserCount) return;
+    if (!DKLIFragment) { DKLIClearExactState(); return; }
     if (!count.length || !DKPrefBool(DKLIKeyViewerCount)) {
-        // 恢复约数串（开关关时）；没应用过精确值就不打扰原生位。
         if (!DKLIAppliedCount.length) return;
-        DKLIAppliedCount = nil;
-        DKLIAppliedRoomID = nil;
-        if (DKLINativeVertical.length || DKLINativeHorizontal.length)
+        BOOL sameBinding = DKLIAppliedFragment == DKLIFragment &&
+                           roomID.length && [DKLIAppliedRoomID isEqual:roomID] &&
+                           (!DKLIFragmentRoomID.length ||
+                            [DKLIFragmentRoomID isEqual:roomID]);
+        NSString *vertical = DKLINativeVertical, *horizontal = DKLINativeHorizontal;
+        NSInteger nativeTrue = DKLINativeTrueValue;
+        DKLIAppliedCount = nil; DKLIAppliedRoomID = nil; DKLIAppliedFragment = nil;
+        if (sameBinding && (vertical.length || horizontal.length))
             ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
                 DKLIFragment,
                 NSSelectorFromString(
                     @"refreshVerticalUserCount:horizontalUserCount:trueValue:"),
-                DKLINativeVertical, DKLINativeHorizontal, DKLINativeTrueValue);
+                vertical, horizontal, nativeTrue);
         return;
     }
-    // 只回填同房 fragment（fragment 房间未知时放行：它就在当前房层级里，
-    // 切房后 hook 会先更新作用域；已知且不同房绝不串房）。
+    if (!roomID.length) return;
+    // 只回填同房 fragment；fragment 房未知时以调用方当前房绑定
+    // （调用方是当前可见房状态），之后不同房绝不串房。
     if (DKLIFragmentRoomID.length && ![DKLIFragmentRoomID isEqual:roomID]) return;
-    if ([DKLIAppliedCount isEqual:count] && [DKLIAppliedRoomID isEqual:roomID])
+    if (DKLIAppliedFragment == DKLIFragment &&
+        [DKLIAppliedCount isEqual:count] && [DKLIAppliedRoomID isEqual:roomID])
         return;
+    if (!DKLIFragmentRoomID.length) DKLIFragmentRoomID = roomID;
     DKLIAppliedCount = count;
     DKLIAppliedRoomID = roomID;
+    DKLIAppliedFragment = DKLIFragment;
     ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
         DKLIFragment,
         NSSelectorFromString(
@@ -744,30 +820,40 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count) {
 
 static void DKLIRefreshUserCount(id self_, SEL _cmd, id vertical, id horizontal,
                                  NSInteger trueValue) {
-    // 记下 fragment 与原生约数串（开关关时恢复、网络兜底回填都要用）。
+    NSString *rid = nil;
+    DKLIRoomModel((UIViewController *)self_, &rid);
+    // fragment+room 绑定：换 fragment、或同 fragment 明确换房，先清旧绑定
+    // 再记新值，旧房约数串/已应用标记不带进新房。
+    if (DKLIFragment != self_ ||
+        (rid.length && DKLIFragmentRoomID.length &&
+         ![DKLIFragmentRoomID isEqual:rid]))
+        DKLIClearExactState();
     DKLIFragment = self_;
+    if (rid.length) DKLIFragmentRoomID = rid;
+    // 记下原生约数串（开关关时恢复、网络兜底回填都要用）。
     if ([vertical isKindOfClass:NSString.class]) DKLINativeVertical = vertical;
     if ([horizontal isKindOfClass:NSString.class]) DKLINativeHorizontal = horizontal;
     DKLINativeTrueValue = trueValue;
-    NSString *rid = nil;
-    DKLIRoomModel((UIViewController *)self_, &rid);
-    if (rid.length) DKLIFragmentRoomID = rid;
     if (trueValue > 0 && DKPrefBool(DKLIKeyViewerCount)) {
         NSString *real = [NSString stringWithFormat:@"%ld", (long)trueValue];
         if (rid.length) {
             DKLITrueCount = real;
             DKLITrueRoomID = rid;
             DKLITrueAt = NSDate.date.timeIntervalSince1970;
+            DKLITrueFragment = self_;
             DKLIAppliedCount = real;
             DKLIAppliedRoomID = rid;
+            DKLIAppliedFragment = self_;
+        } else {
+            // 房间未知：只做本次原地替换，不登记绑定（无房可绑）。
+            DKLIAppliedCount = nil; DKLIAppliedRoomID = nil; DKLIAppliedFragment = nil;
         }
         if (DKLIOrigRefreshUserCount)
             ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
                 self_, _cmd, real, real, trueValue);
         return;
     }
-    DKLIAppliedCount = nil;
-    DKLIAppliedRoomID = nil;
+    DKLIAppliedCount = nil; DKLIAppliedRoomID = nil; DKLIAppliedFragment = nil;
     if (DKLIOrigRefreshUserCount)
         ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
             self_, _cmd, vertical, horizontal, trueValue);
@@ -787,9 +873,9 @@ static void DKLIInstallRealCount(void) {
     method_getReturnType(m, type, sizeof(type));
     if (type[0] != 'v') return;
     method_getArgumentType(m, 2, type, sizeof(type));
-    if (type[0] != '@') return;
+    if (type[0] != '@' || type[1] == '?') return;
     method_getArgumentType(m, 3, type, sizeof(type));
-    if (type[0] != '@') return;
+    if (type[0] != '@' || type[1] == '?') return;
     method_getArgumentType(m, 4, type, sizeof(type));
     if (!strchr("qQlL", type[0])) return;
     IMP current = method_getImplementation(m);
@@ -806,6 +892,11 @@ static void DKLIInstallRealCount(void) {
 }
 
 static void DKLIInstall(void) {
+    if (DKLIOrigRefreshUserCount && DKLIOrigViewDidAppear && DKLIOrigViewWillDisappear &&
+        DKLIOrigViewDidLayoutSubviews && DKLIOrigDidEnterRoom && DKLIOrigRoomDidBecomeActive &&
+        DKLIOrigRoomWillResignActive && DKLIOrigRoomWillEnterForeground &&
+        DKLIOrigRoomDidEnterBackground && DKLIOrigOnStartLeave && DKLIOrigDidCloseRoom)
+        return;
     DKLIInstallRealCount();
     Class cls = NSClassFromString(@"IESLiveAudienceViewController");
     if (!cls) return;
@@ -834,10 +925,24 @@ static void DKLIInstall(void) {
 __attribute__((constructor)) static void DKLILiveInfoInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         DKLIInstall();
-        // 直播框架可能晚加载：每次回前台重试，未装上的补装（已装的直接跳过）。
-        [NSNotificationCenter.defaultCenter
-            addObserverForName:UIApplicationDidBecomeActiveNotification
-                        object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *note) { DKLIInstall(); }];
+        // 直播框架可能晚加载：新 bundle 加载 / 回前台 / 延迟数秒重试，
+        // 未装上的补装（DKLIInstall 幂等，已装的直接跳过）。
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            void (^retry)(NSNotification *) = ^(__unused NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{ DKLIInstall(); });
+            };
+            [NSNotificationCenter.defaultCenter
+                addObserverForName:NSBundleDidLoadNotification
+                            object:nil queue:nil usingBlock:retry];
+            [NSNotificationCenter.defaultCenter
+                addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil queue:nil usingBlock:retry];
+            for (NSNumber *delay in @[@0.5, @2, @5, @10]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ DKLIInstall(); });
+            }
+        });
     });
 }
