@@ -1,5 +1,26 @@
 // DKProfilePrivateWorks.m — 个人主页作品页隐藏私密作品（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:01:19
+// 版本日期: 2026-12-28 17:26:58
+//
+// 0.7.7.6 真机仍失效的根因（41.7.0 AwemeCore 方法类型编码实测）：
+// 手写签名期望串写错两处，DKPPHook 签名门把最关键的两个 hook 静默
+// 跳过、从未安装——
+// - didFinishRefresh... 实际 v48@0:8@16@24@32@?40，归一化
+//   "v@:@@@@?"（4 个对象参数），旧期望 "v@:@@@?" 少一个 @；
+// - validAwemesInList: 实际 @24@0:8@16，归一化 "@@:@"，
+//   旧期望 "@:@:@" 冒号位置错。
+// 于是刷新（主页首屏主路径）与 innerFeed 追加/前插完全没过滤，只剩
+// append（加载更多）/setter（缓存）/sync 兜底，首屏私密作品照常显示。
+// DYYY/DY778 本地源码无此功能可借（DYYY 只有空状态「私密作品」cell
+// 隐藏，DY778 只在分享解析里读 status.isPrivate）；它们用 Logos %hook
+// 无签名门，不会这样静默失效。本版签名串全部按二进制实测编码填写，
+// 并让签名门支持 "|" 多候选（如 BOOL 的 B/c 两种编码）。
+// 另外自己主页判定有个字段名 bug：AWEUserModel 的 sec ID 属性是
+// secUserID（类转储核实），旧版只读 secUID/secUid 恒为 nil，控制器
+// 只带 secUserID 时 ID 裁决只能靠 isCurrentUser 标志、时序不对就
+// 跳过过滤。本版补读 secUserID，并用 AWEUserService
+// isCurrentLoginUserWithID: 复核。渲染层再加 renderWithContext: 与
+// endRefreshingWithMore:list:... 两个入口兜底（过滤 dataManager /
+// list 参数），覆盖 sync 未被调用或调用时机晚于首屏渲染的路径。
 //
 // 开关：DYKillerProfileHidePrivateWorks（DKPrefBool 读取，默认关，设置项
 // 已在 DKEnhanceSettings / DKSettingsLayout 注册）。开时自己主页「作品」
@@ -173,7 +194,26 @@ static void DKPPCurrentLoginIDs(NSString **userID, NSString **secUserID) {
     id user = DKPPRead(service, @"currentLoginUser");
     if (!user) return;
     *userID = DKPPReadID(user, @"userID") ?: DKPPReadID(user, @"uid");
-    *secUserID = DKPPReadID(user, @"secUID") ?: DKPPReadID(user, @"secUid");
+    // AWEUserModel 的属性名是 secUserID（41.7.0 类转储核实）；
+    // secUID/secUid 只是其他模型上的别名，留作兜底。
+    *secUserID = DKPPReadID(user, @"secUserID")
+        ?: DKPPReadID(user, @"secUID") ?: DKPPReadID(user, @"secUid");
+}
+
+// 用 AWEUserService 官方判定复核某个 ID 是否当前登录用户。
+static BOOL DKPPServiceSaysCurrentUser(NSString *identifier) {
+    if (!identifier.length) return NO;
+    Class serviceClass = NSClassFromString(@"AWEUserService");
+    SEL shared = NSSelectorFromString(@"sharedService");
+    SEL check = NSSelectorFromString(@"isCurrentLoginUserWithID:");
+    if (!serviceClass || ![serviceClass respondsToSelector:shared]) return NO;
+    id service = ((id (*)(id, SEL))objc_msgSend)(serviceClass, shared);
+    if (!service || ![service respondsToSelector:check]) return NO;
+    @try {
+        return ((BOOL (*)(id, SEL, id))objc_msgSend)(service, check, identifier);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
 }
 
 // ID 裁决：1 对得上、-1 同类 ID 明确对不上、0 无从判断。
@@ -182,6 +222,10 @@ static NSInteger DKPPIDVerdict(id controller) {
     DKPPCurrentLoginIDs(&loginID, &loginSecID);
     NSString *userID = DKPPReadID(controller, @"userID");
     NSString *secUserID = DKPPReadID(controller, @"secUserID");
+    if (DKPPServiceSaysCurrentUser(userID) ||
+        DKPPServiceSaysCurrentUser(secUserID)) {
+        return 1;
+    }
     BOOL mismatch = NO;
     if (userID && loginID) {
         if ([userID isEqualToString:loginID]) return 1;
@@ -296,15 +340,25 @@ static void DKPPNormalizeEncoding(const char *encoding, char *out, NSUInteger ca
     out[length] = '\0';
 }
 
-// 与期望形态比较（期望如 "v@:@"）；转储只有 selector 名、无类型编码，
-// 未知签名靠真机运行时兜底：不符就不装、只记一次日志，绝不硬挂。
+// 与期望形态比较（期望如 "v@:@"，可用 "|" 给多个候选，如 BOOL 参数
+// 在不同版本可能是 B 或 c）；不符就不装、只记一次日志，绝不硬挂。
+// 期望串必须按二进制实测编码填写：归一化形态 = 返回类型 + "@:" +
+// 各参数类型（对象 @、block @?、BOOL B），0.7.7.6 就是手写少了
+// 一个 @ / 冒号错位，两个关键 hook 被静默跳过。
 static BOOL DKPPMethodMatches(Method method, const char *expected) {
     if (!method || !expected) return NO;
     const char *encoding = method_getTypeEncoding(method);
     if (!encoding) return NO;
     char normalized[160];
     DKPPNormalizeEncoding(encoding, normalized, sizeof(normalized));
-    return strcmp(normalized, expected) == 0;
+    char candidates[160];
+    strncpy(candidates, expected, sizeof(candidates) - 1);
+    candidates[sizeof(candidates) - 1] = '\0';
+    for (char *candidate = strtok(candidates, "|"); candidate;
+         candidate = strtok(NULL, "|")) {
+        if (strcmp(normalized, candidate) == 0) return YES;
+    }
+    return NO;
 }
 
 // 手动 swizzle：先 class_addMethod 在目标类上加方法（防改到父类），
@@ -393,16 +447,47 @@ static id DKPPValidAwemesInList(id owner, SEL selector, id list) {
     return DKPPFilterArray(result, @"validAwemesInList");
 }
 
+// ViewModel 层身份：ID 裁决对得上或 isCurrentUser 标志为真时给
+// dataManager 过滤放行；VM 的 ID 明确对不上（他人主页）时整体跳过。
+static void DKPPFilterFromViewModel(id owner, NSString *entry) {
+    if (!DKPPEnabled()) return;
+    NSInteger verdict = DKPPIDVerdict(owner);
+    if (verdict < 0) return;
+    BOOL extraFlag = verdict > 0 || DKPPReadBool(owner, @"isCurrentUser", NULL);
+    DKPPFilterControllerInPlace(DKPPRead(owner, @"dataManager"), extraFlag, entry);
+}
+
 // 渲染同步：原实现读 dataManager.dataSource 组装格子前，先原地剔除。
 // 覆盖缓存下发与开关后重进主页（fetch 同步）等不经上述入口的路径。
 static void (*DKPPOrigSyncDataSource)(id, SEL, BOOL);
 static void DKPPSyncDataSource(id owner, SEL selector, BOOL checkRender) {
-    if (DKPPEnabled()) {
-        id dataManager = DKPPRead(owner, @"dataManager");
-        BOOL vmMine = DKPPReadBool(owner, @"isCurrentUser", NULL);
-        DKPPFilterControllerInPlace(dataManager, vmMine, @"syncDataSource");
-    }
+    DKPPFilterFromViewModel(owner, @"syncDataSource");
     DKPPOrigSyncDataSource(owner, selector, checkRender);
+}
+
+// 渲染入口兜底：sync 可能没被调用或晚于首屏渲染，render 前再剔一遍
+// dataManager.dataSource（已过滤时无私密作品、直接返回，无副作用）。
+static void (*DKPPOrigRenderWithContext)(id, SEL, id);
+static void DKPPRenderWithContext(id owner, SEL selector, id context) {
+    DKPPFilterFromViewModel(owner, @"renderWithContext");
+    DKPPOrigRenderWithContext(owner, selector, context);
+}
+
+// 刷新结束兜底：list 参数可能是直接拿去组装格子的作品列表，过滤
+// 副本再交原实现；同时剔 dataManager。list 里非作品元素原样保留。
+static void (*DKPPOrigEndRefreshing)(id, SEL, BOOL, id, id, id, BOOL);
+static void DKPPEndRefreshing(id owner, SEL selector, BOOL hasMore, id list,
+                              id error, id beginDate, BOOL preload) {
+    id filtered = list;
+    NSInteger verdict = DKPPEnabled() ? DKPPIDVerdict(owner) : -1;
+    if (verdict >= 0 &&
+        (verdict > 0 ||
+         DKPPReadBool(owner, @"isCurrentUser", NULL) ||
+         DKPPIsOwnPostworkController(DKPPRead(owner, @"dataManager"), NO))) {
+        filtered = DKPPFilterArray(list, @"endRefreshing");
+    }
+    DKPPFilterFromViewModel(owner, @"endRefreshingDataManager");
+    DKPPOrigEndRefreshing(owner, selector, hasMore, filtered, error, beginDate, preload);
 }
 
 #pragma mark - 安装
@@ -420,15 +505,26 @@ static void DKPPInstall(void) {
          (IMP *)&DKPPOrigSetDataSource, "v@:@"},
         {NSClassFromString(@"AWEListDataController"), "setFilteredDataSource:",
          (IMP)DKPPSetFilteredDataSource, (IMP *)&DKPPOrigSetFilteredDataSource, "v@:@"},
+        // 签名串为 41.7.0 AwemeCore 实测编码归一化：
+        // didFinishRefresh v48@0:8@16@24@32@?40 -> "v@:@@@@?"
+        // validAwemesInList @24@0:8@16 -> "@@:@"
         {postwork, "didFinishRefreshWithResponse:processedAwemes:error:completion:",
-         (IMP)DKPPDidFinishRefresh, (IMP *)&DKPPOrigDidFinishRefresh, "v@:@@@?"},
+         (IMP)DKPPDidFinishRefresh, (IMP *)&DKPPOrigDidFinishRefresh, "v@:@@@@?"},
         {postwork, "appendAwemes:toDataSource:detail:", (IMP)DKPPAppendAwemes,
          (IMP *)&DKPPOrigAppendAwemes, "v@:@@@"},
         {postwork, "validAwemesInList:", (IMP)DKPPValidAwemesInList,
-         (IMP *)&DKPPOrigValidAwemesInList, "@:@:@"},
+         (IMP *)&DKPPOrigValidAwemesInList, "@@:@"},
         {NSClassFromString(@"AWEPostWorkAwemeSectionViewModel"),
          "syncDataSourceWithCheckRender:", (IMP)DKPPSyncDataSource,
-         (IMP *)&DKPPOrigSyncDataSource, "v@:B"},
+         (IMP *)&DKPPOrigSyncDataSource, "v@:B|v@:c"},
+        {NSClassFromString(@"AWEPostWorkAwemeSectionViewModel"),
+         "renderWithContext:", (IMP)DKPPRenderWithContext,
+         (IMP *)&DKPPOrigRenderWithContext, "v@:@"},
+        // endRefreshing v48@0:8B16@20@28@36B44 -> "v@:B@@@B"
+        {NSClassFromString(@"AWEPostWorkAwemeSectionViewModel"),
+         "endRefreshingWithMore:list:error:beginDate:preload:",
+         (IMP)DKPPEndRefreshing, (IMP *)&DKPPOrigEndRefreshing,
+         "v@:B@@@B|v@:c@@@c"},
     };
     NSUInteger installed = 0;
     NSUInteger total = sizeof(hooks) / sizeof(hooks[0]);
