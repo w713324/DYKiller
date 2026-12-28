@@ -1,6 +1,7 @@
 // DKInteractionAppearance.xm — 视频右侧互动按钮、头像和听音乐组件的外观定制。
 
 #import "DKInteractionAppearance.h"
+#import "DKInteractionIconRules.h"
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
@@ -32,6 +33,25 @@ static CGFloat DKInteractionAlpha(NSString *key) {
 
 static CGFloat DKInteractionScale(NSString *key) {
     return DKAdjustValue(key) / 100.0;
+}
+
+// 单个互动按钮的显示方式：按图标名区分点赞/评论/收藏/分享，各自设置；
+// 未单独设置过的沿用旧总开关，识别不了的按钮也跟总开关。
+static DKDisplayMode DKInteractionButtonDisplay(AWEFeedVideoButton *button) {
+    NSString *key = nil;
+    switch (DKInteractionIconSlotForName(button.imageNameString)) {
+        case DKInteractionIconLikeBefore: case DKInteractionIconLikeAfter:
+            key = DKKeyInteractionLikeDisplay; break;
+        case DKInteractionIconComment:
+            key = DKKeyInteractionCommentDisplay; break;
+        case DKInteractionIconFavoriteBefore: case DKInteractionIconFavoriteAfter:
+            key = DKKeyInteractionFavoriteDisplay; break;
+        case DKInteractionIconShare:
+            key = DKKeyInteractionShareDisplay; break;
+        default: break;
+    }
+    if (key && [NSUserDefaults.standardUserDefaults objectForKey:key]) return DKPrefDisplayMode(key);
+    return DKPrefDisplayMode(DKKeyInteractionDisplay);
 }
 
 // 视频时长显示在进度条上方时先让出它要的高度，设置的上移量（可为负）叠加在让位之上。view 为右侧栈或进度条容器。
@@ -102,8 +122,10 @@ static void DKInteractionCollectMute(UIView *stack, NSMutableArray<UIView *> *re
 }
 
 static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIView *> *result) {
-    if (DKPrefDisplayMode(DKKeyInteractionDisplay) != DKDisplayModeRemove) {
-        DKInteractionCollectViews(stack, @"AWEFeedVideoButton", result);
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    DKInteractionCollectViews(stack, @"AWEFeedVideoButton", buttons);
+    for (UIView *button in buttons) {
+        if (DKInteractionButtonDisplay((AWEFeedVideoButton *)button) != DKDisplayModeRemove) [result addObject:button];
     }
     if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove) {
         DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", result);
@@ -138,7 +160,7 @@ static UILabel *DKInteractionButtonLabel(AWEFeedVideoButton *button) {
 
 static void DKInteractionApplyButton(AWEFeedVideoButton *button) {
     if (!button) return;
-    DKDisplayMode display = DKPrefDisplayMode(DKKeyInteractionDisplay);
+    DKDisplayMode display = DKInteractionButtonDisplay(button);
     CGFloat visibleFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionIconAlpha) : 0.0;
     CGFloat labelFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionLabelAlpha) : 0.0;
     DKAdjustAlpha(DKInteractionButtonImage(button), visibleFactor);
@@ -217,15 +239,17 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
 
 // 「移除」由 DKElementRowHiding 置 hidden 实现：隐藏行不参与命中，右侧栈按抖音原生排布收拢。
 BOOL DKInteractionRowRemoved(UIView *row) {
-    BOOL buttons = DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeRemove;
     BOOL avatar = DKPrefDisplayMode(DKKeyAvatarDisplay) == DKDisplayModeRemove;
     BOOL music = DKPrefDisplayMode(DKKeyMusicDisplay) == DKDisplayModeRemove;
-    if (!buttons && !avatar && !music) return NO;
 
     Class stackClass = NSClassFromString(@"AWEElementStackView");
     UIView *stack = row.superview;
     if (!stackClass || ![stack isKindOfClass:stackClass] || !DKInteractionIsRightStack((AWEElementStackView *)stack)) return NO;
-    if (buttons && DKInteractionContainsClass(row, @"AWEFeedVideoButton")) return YES;
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    DKInteractionCollectViews(row, @"AWEFeedVideoButton", buttons);
+    for (UIView *button in buttons) {
+        if (DKInteractionButtonDisplay((AWEFeedVideoButton *)button) == DKDisplayModeRemove) return YES;
+    }
     if (avatar && DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
     return music && DKInteractionContainsClass(row, @"AWEMusicCoverButton");
 }
