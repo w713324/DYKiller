@@ -1,5 +1,5 @@
 // DKEnhanceSettings.xm — 功能增强新增项设置注册：私信 / 个人主页 / 直播。
-// 版本日期: 2026-12-28 16:10:00
+// 版本日期: 2026-12-28 17:04:41
 
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -10,8 +10,8 @@
            @"对方撤回消息后仍显示原文。开启后开始快照收到的消息原文并存在本机，媒体靠原文里的地址由抖音渲染；开启前已撤回的消息无法恢复。" ],
         @[ DKKeyChatOnlineStatus, @"显示在线状态",
            @"聊天页顶部常显对方在线状态。" ],
-        @[ DKKeyChatTypingStatus, @"显示输入状态",
-           @"对方正在输入时在聊天页显示输入状态。" ],
+        @[ DKKeyChatTypingStatus, @"屏蔽输入状态",
+           @"对方看不到你正在输入。开启后不再上报自己的输入状态。" ],
         @[ DKKeyChatSwipeQuote, @"左划引用回复",
            @"私信聊天页左划一条消息，引用回复该消息。" ],
         @[ DKKeyProfileVisitNoReport, @"主页访客不上报",
@@ -26,6 +26,20 @@
            @"直播间内浮层显示真实在线人数。" ],
         @[ DKKeyLiveDuration, @"直播时长",
            @"直播间内浮层显示已开播时长，实时走字。" ],
+        @[ DKKeyLiveHideEnterNotice, @"隐藏进房提示",
+           @"直播间内不显示进房、关注等横幅提示。" ],
+        @[ DKKeyLiveHideGiftEffect, @"隐藏礼物特效",
+           @"直播间内不显示全屏礼物特效动画，礼物飘屏横幅不受影响。" ],
+        @[ DKKeyLiveHideDiggAnimation, @"隐藏点赞爱心动画",
+           @"直播间内不显示点赞爱心动画，点赞本身不受影响。" ],
+        @[ DKKeyLiveHidePublicScreen, @"隐藏聊天公屏",
+           @"直播间内不显示左侧聊天公屏。" ],
+        @[ DKKeyLiveHideDanmaku, @"隐藏飘屏弹幕",
+           @"直播间内不显示横飘弹幕。" ],
+        @[ DKKeyLiveHideBottomBar, @"隐藏底部互动栏",
+           @"直播间内不显示底部输入框与互动按钮（横屏时为顶部栏），无法在房内打字、送礼。" ],
+        @[ DKKeyLiveHideAnchorInfo, @"隐藏顶部主播信息",
+           @"直播间内不显示左上角主播信息栏。" ],
     ];
     for (NSArray<NSString *> *entry in items) {
         NSString *key = entry[0], *title = entry[1], *info = entry[2];
