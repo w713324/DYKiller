@@ -30,7 +30,7 @@ static void DKRegisterTitle(NSString *key, NSString *name) {
         DKSettingsOnChange(item, ^{ DKTabBarAppearanceRefresh(); });
         return DKSettingsWithInfo(item,
             @"首页、朋友或商城、消息、我四项的显示方式：默认为抖音原样文字；单图标只显示图标；图标 + 文字在图标下方显示一行小字。"
-            @"悬浮玻璃底栏与抖音原生底栏都生效。");
+            @"在抖音原生底栏生效。");
     });
 
     DKSettingsRegister(DKKeyPlusStyle, ^AWESettingItemModel *{
@@ -49,7 +49,7 @@ static void DKRegisterTitle(NSString *key, NSString *name) {
         DKSettingsOnChange(item, ^{ DKTabBarAppearanceRefresh(); });
         return DKSettingsWithInfo(item,
             @"底栏中间拍摄按钮的图标：默认为抖音原样；新图标为实心照相机；新双色图标带抖音青红描边；"
-            @"自定义图片使用「更换拍摄图标」里的图片，首次选择时会先打开相册。悬浮玻璃底栏与抖音原生底栏都生效。");
+            @"自定义图片使用「更换拍摄图标」里的图片，首次选择时会先打开相册。在抖音原生底栏生效。");
     });
 
     DKRegisterTitle(DKKeyTabTitleHome, @"首页");
