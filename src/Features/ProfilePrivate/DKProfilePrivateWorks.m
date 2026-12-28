@@ -1,5 +1,5 @@
 // DKProfilePrivateWorks.m — 个人主页作品页隐藏私密作品（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:12:54
+// 版本日期: 2026-12-28 20:22:24
 //
 // 0.7.7.10 真机截图：作品格子里的私密作品已藏，但作品页顶部还有
 // 「私密作品 6 >」入口卡——那不是作品列表元素，是横向 mix 区里的
@@ -77,11 +77,12 @@
 // privacyType/partOfVisibleStatus 同口径复算；status 缺失才退到模型
 // secret（NSNumber）兜底。草稿/占位/直播卡等非 AWEAwemeModel 元素保留。
 //
-// 自己主页判定：控制器须为 AWEProfilePostworkDataController；
-// isCurrentUser 标志为真，或 userID/secUserID 与 AWEUserService
-// currentLoginUser 对得上（标志在 setUserWorkContext: 才写入，缓存/
-// 刷新时序下可能还没写）；同类 ID 明确对不上时一票否决，防误伤他人
-// 主页。sync 路径额外认 ViewModel 的 isCurrentUser（同受 ID 否决约束）。
+// 自己主页判定：控制器须为 AWEProfilePostworkDataController，且必须
+// 有身份佐证——userID/secUserID（或嵌套用户对象 ID）与 AWEUserService
+// currentLoginUser 对得上、或官方 isCurrentLoginUserWithID: 确认；
+// isCurrentUser 可能是过期标记，单独出现不放行。任一同类 ID 明确
+// 对不上时一票否决（不因另一 ID 匹配放行），防误伤他人主页。
+// sync 路径认 ViewModel 的 ID 裁决作佐证（同受 ID 否决约束）。
 //
 // 已知限制：
 // - 关开关后已被剔除的当前列表不自动恢复，需下拉刷新或重进主页。
@@ -95,6 +96,7 @@
 // 诊断日志节流打印（入口名 + 本次/累计剔除数，不记作品内容）。
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <string.h>
@@ -233,26 +235,51 @@ static BOOL DKPPServiceSaysCurrentUser(NSString *identifier) {
     }
 }
 
-// ID 裁决：1 对得上、-1 同类 ID 明确对不上、0 无从判断。
-static NSInteger DKPPIDVerdict(id controller) {
-    NSString *loginID = nil, *loginSecID = nil;
-    DKPPCurrentLoginIDs(&loginID, &loginSecID);
-    NSString *userID = DKPPReadID(controller, @"userID");
-    NSString *secUserID = DKPPReadID(controller, @"secUserID");
+// 一组同类 ID 的裁决：任一同类 ID 明确不一致一票否决（-1），不因
+// 另一 ID 匹配或官方判定放行；无否决且有匹配/官方确认才为 1。
+static NSInteger DKPPIDVerdictForIDs(NSString *userID, NSString *secUserID,
+                                     NSString *loginID, NSString *loginSecID) {
+    BOOL mismatch = (userID && loginID && ![userID isEqualToString:loginID]) ||
+                    (secUserID && loginSecID && ![secUserID isEqualToString:loginSecID]);
+    if (mismatch) return -1;
+    BOOL match = (userID && loginID && [userID isEqualToString:loginID]) ||
+                 (secUserID && loginSecID && [secUserID isEqualToString:loginSecID]);
+    if (match) return 1;
     if (DKPPServiceSaysCurrentUser(userID) ||
         DKPPServiceSaysCurrentUser(secUserID)) {
         return 1;
     }
-    BOOL mismatch = NO;
-    if (userID && loginID) {
-        if ([userID isEqualToString:loginID]) return 1;
-        mismatch = YES;
+    return 0;
+}
+
+static void DKPPReadIDs(id object, NSString **userID, NSString **secUserID) {
+    *userID = DKPPReadID(object, @"userID") ?: DKPPReadID(object, @"uid");
+    *secUserID = DKPPReadID(object, @"secUserID")
+        ?: DKPPReadID(object, @"secUID") ?: DKPPReadID(object, @"secUid");
+}
+
+// ID 裁决：1 对得上、-1 同类 ID 明确对不上、0 无从判断。
+// 本体 ID 无结论时再看嵌套用户对象（user/userModel 等）的 ID 作佐证；
+// 嵌套对象出现明确不一致同样否决。
+static NSInteger DKPPIDVerdict(id controller) {
+    NSString *loginID = nil, *loginSecID = nil;
+    DKPPCurrentLoginIDs(&loginID, &loginSecID);
+    NSString *userID = nil, *secUserID = nil;
+    DKPPReadIDs(controller, &userID, &secUserID);
+    NSInteger verdict = DKPPIDVerdictForIDs(userID, secUserID, loginID, loginSecID);
+    if (verdict != 0) return verdict;
+    for (NSString *key in @[ @"user", @"userModel", @"owner", @"profileUser",
+                             @"author", @"currentUser" ]) {
+        id nested = DKPPRead(controller, key);
+        if (!nested || nested == controller) continue;
+        NSString *nestedID = nil, *nestedSecID = nil;
+        DKPPReadIDs(nested, &nestedID, &nestedSecID);
+        if (!nestedID && !nestedSecID) continue;
+        NSInteger nestedVerdict = DKPPIDVerdictForIDs(nestedID, nestedSecID,
+                                                      loginID, loginSecID);
+        if (nestedVerdict != 0) return nestedVerdict;
     }
-    if (secUserID && loginSecID) {
-        if ([secUserID isEqualToString:loginSecID]) return 1;
-        mismatch = YES;
-    }
-    return mismatch ? -1 : 0;
+    return 0;
 }
 
 static BOOL DKPPIsPostworkController(id controller) {
@@ -260,17 +287,15 @@ static BOOL DKPPIsPostworkController(id controller) {
     return postworkClass && [controller isKindOfClass:postworkClass];
 }
 
-// 控制器是否为自己主页的作品列表。ID 明确对不上时否决；否则认
-// isCurrentUser 标志或 ID 对得上。extraFlag 为 sync 路径 ViewModel 的
-// isCurrentUser，可空。
-static BOOL DKPPIsOwnPostworkController(id controller, BOOL extraFlag) {
+// 控制器是否为自己主页的作品列表。必须有身份佐证才放行：控制器 ID
+// 对得上（verdict>0），或上层 ViewModel 的 ID 已确认（extraCorroborated）。
+// isCurrentUser 可能是复用/切号后残留的过期标记，单独出现不放行；
+// ID 明确对不上时一票否决（extraCorroborated 也不例外）。
+static BOOL DKPPIsOwnPostworkController(id controller, BOOL extraCorroborated) {
     if (!DKPPIsPostworkController(controller)) return NO;
     NSInteger verdict = DKPPIDVerdict(controller);
     if (verdict < 0) return NO;
-    if (verdict > 0) return YES;
-    BOOL found = NO;
-    BOOL mine = DKPPReadBool(controller, @"isCurrentUser", &found);
-    return (found && mine) || extraFlag;
+    return verdict > 0 || extraCorroborated;
 }
 
 #pragma mark - 过滤
@@ -311,8 +336,8 @@ static id DKPPMaybeFilter(id controller, id array, NSString *entry) {
 
 // 原地剔除控制器 dataSource 里的私密作品（sync 渲染前用）。可变数组
 // 直接删索引；不可变时换过滤后的可变副本经 setter 写回。
-static void DKPPFilterControllerInPlace(id controller, BOOL extraFlag, NSString *entry) {
-    if (!DKPPEnabled() || !DKPPIsOwnPostworkController(controller, extraFlag)) return;
+static void DKPPFilterControllerInPlace(id controller, BOOL extraCorroborated, NSString *entry) {
+    if (!DKPPEnabled() || !DKPPIsOwnPostworkController(controller, extraCorroborated)) return;
     id dataSource = DKPPRead(controller, @"dataSource");
     if (![dataSource isKindOfClass:NSArray.class]) return;
     NSArray *list = dataSource;
@@ -464,14 +489,14 @@ static id DKPPValidAwemesInList(id owner, SEL selector, id list) {
     return DKPPFilterArray(result, @"validAwemesInList");
 }
 
-// ViewModel 层身份：ID 裁决对得上或 isCurrentUser 标志为真时给
-// dataManager 过滤放行；VM 的 ID 明确对不上（他人主页）时整体跳过。
+// ViewModel 层身份：只有 VM 的 ID 裁决对得上才算身份佐证传给
+// dataManager（isCurrentUser 过期标记单独不放行）；VM 无结论时仍走
+// dataManager 自己的 ID 裁决；VM 的 ID 明确对不上（他人主页）时跳过。
 static void DKPPFilterFromViewModel(id owner, NSString *entry) {
     if (!DKPPEnabled()) return;
     NSInteger verdict = DKPPIDVerdict(owner);
     if (verdict < 0) return;
-    BOOL extraFlag = verdict > 0 || DKPPReadBool(owner, @"isCurrentUser", NULL);
-    DKPPFilterControllerInPlace(DKPPRead(owner, @"dataManager"), extraFlag, entry);
+    DKPPFilterControllerInPlace(DKPPRead(owner, @"dataManager"), verdict > 0, entry);
 }
 
 // 渲染同步：原实现读 dataManager.dataSource 组装格子前，先原地剔除。
@@ -499,8 +524,7 @@ static void DKPPEndRefreshing(id owner, SEL selector, BOOL hasMore, id list,
     NSInteger verdict = DKPPEnabled() ? DKPPIDVerdict(owner) : -1;
     if (verdict >= 0 &&
         (verdict > 0 ||
-         DKPPReadBool(owner, @"isCurrentUser", NULL) ||
-         DKPPIsOwnPostworkController(DKPPRead(owner, @"dataManager"), NO))) {
+         DKPPIsOwnPostworkController(DKPPRead(owner, @"dataManager"), verdict > 0))) {
         filtered = DKPPFilterArray(list, @"endRefreshing");
     }
     DKPPFilterFromViewModel(owner, @"endRefreshingDataManager");
@@ -591,17 +615,57 @@ static id DKPPMixDataSource(id owner, SEL selector) {
 }
 
 // cell 兜底（DYYY 路子）：config 后标题为「私密作品」时藏掉整卡；
-// 数据层已剔除时这里不会触发，只防未知插入路径。复用时复位。
+// 数据层已剔除时这里不会触发，只防未知插入路径。自己藏过的 cell 打
+// associated flag：关开关/复用/标题变了立即只恢复自己藏的，不动
+// 宿主原本的隐藏状态。
+static char DKPPEntranceHiddenKey;
+
+static void DKPPRestoreEntranceCell(id cell) {
+    if (!objc_getAssociatedObject(cell, &DKPPEntranceHiddenKey)) return;
+    objc_setAssociatedObject(cell, &DKPPEntranceHiddenKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(
+        cell, NSSelectorFromString(@"setHidden:"), NO);
+}
+
 static void DKPPApplyEntranceCellVisibility(id cell) {
-    if (!DKPPEnabled()) return;
+    if (!DKPPEnabled()) {
+        DKPPRestoreEntranceCell(cell);
+        return;
+    }
     NSString *label = DKPPRead(cell, @"accessibilityLabel");
     id titleLabel = DKPPRead(cell, @"titleLabel");
     NSString *title = DKPPRead(titleLabel, @"text");
     if ([label isEqualToString:@"私密作品"] ||
         [title isEqualToString:@"私密作品"]) {
+        objc_setAssociatedObject(cell, &DKPPEntranceHiddenKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ((void (*)(id, SEL, BOOL))objc_msgSend)(
             cell, NSSelectorFromString(@"setHidden:"), YES);
         DKPPLogThrottled(@"mixItemCell（隐藏私密入口卡）", 0);
+    } else {
+        DKPPRestoreEntranceCell(cell);
+    }
+}
+
+// 关开关立即恢复：扫一遍窗口里带 flag 的入口 cell 取消隐藏，
+// 不等下一次 config/复用。
+static void DKPPRestoreEntranceCells(void) {
+    Class cellClass = NSClassFromString(@"AWEProfileMixItemCollectionViewCell");
+    if (!cellClass) return;
+    NSMutableArray<UIView *> *stack = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            [stack addObject:window];
+        }
+    }
+    NSUInteger budget = 20000;
+    while (stack.count && budget-- > 0) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        if ([view isKindOfClass:cellClass]) DKPPRestoreEntranceCell(view);
+        [stack addObjectsFromArray:view.subviews];
     }
 }
 
@@ -620,8 +684,7 @@ static void DKPPConfigMixItemShort(id owner, SEL selector, id model) {
 static void (*DKPPOrigPrepareForReuse)(id, SEL);
 static void DKPPPrepareForReuse(id owner, SEL selector) {
     DKPPOrigPrepareForReuse(owner, selector);
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(
-        owner, NSSelectorFromString(@"setHidden:"), NO);
+    DKPPRestoreEntranceCell(owner); // 只恢复自己藏过的，宿主隐藏状态不动
 }
 
 #pragma mark - 安装
@@ -736,4 +799,21 @@ static void DKPPRetryInstallOnLoad(void) {
 __attribute__((constructor)) static void DKPPConstructor(void) {
     DKPPInstall();
     DKPPRetryInstallOnLoad();
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        __block BOOL lastValue = DKPPEnabled();
+        [NSNotificationCenter.defaultCenter
+            addObserverForName:NSUserDefaultsDidChangeNotification
+                        object:NSUserDefaults.standardUserDefaults queue:nil
+                    usingBlock:^(__unused NSNotification *note) {
+                        BOOL value = DKPPEnabled();
+                        if (value == lastValue) return;
+                        lastValue = value;
+                        if (!value) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                DKPPRestoreEntranceCells();
+                            });
+                        }
+                    }];
+    });
 }
