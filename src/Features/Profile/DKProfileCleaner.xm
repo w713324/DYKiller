@@ -1,7 +1,6 @@
 // DKProfileCleaner.xm — 移除个人主页作品空态的发布引导。
 
 #import <UIKit/UIKit.h>
-#import <Logos/Logos.h>
 #import "../../Shared/DKKeys.h"
 #import "../../Shared/DKUtils.h"
 #import "../../Headers/DouyinHeaders.h"
