@@ -1,8 +1,9 @@
 // DKSuperLucky.m — 超级福袋助手（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:00:00
+// 版本日期: 2026-12-28 20:21:22
 // 接口（种子发现/原生请求/任务类型/团购识别）借鉴社区同类开源插件（MIT），本文件代码为独立重写。
 // 策略：开关 DYKillerLiveSuperLucky 默认关。电商福袋只做明确免费的已知任务：
 //   观看（type=2）、指定评论（type=3）、已确认免费的购物粉丝团（type=6，需等级 0 且免费路由校验通过）。
+//   can_participate 必须明确为 YES 才执行任何任务，为 NO/未知一律不动作（含购物粉丝团）。
 // 付费字段/文案、未知任务、附加门槛、资格限制一律跳过；每个动作每场只尝试一次，不重复发评论/报名。
 // 团购福袋只处理单一免费评论条件，经官方页面按钮完成。
 #import "DKLiveAssistCore.h"
@@ -520,11 +521,14 @@ static BOOL ZSLRoomStayText(NSString *text) {
               @"请勿离开直播间，否则会失去抽奖资格哦",
               @"参与后请留在直播间至开奖"] containsObject:text ?: @""];
 }
-// 购物粉丝团免费路由：sslocal 弹窗 -> 官方 fans_club Lynx 模板，且绑定当前房间
+// 购物粉丝团免费路由：sslocal 弹窗 -> 官方 fans_club Lynx 模板，且绑定当前房间。
+// 外层与内层 query 都走精确白名单：出现任何额外参数（付费/自动入团类开关
+// 都可能藏在额外参数里）一律判不免费、跳过，绝不猜参数含义。
 static BOOL ZSLFreeShopRoute(id schema, NSString *room) {
     NSString *text = ZSLStr(schema);
     NSString *prefix = @"sslocal://webcast_lynxview?";
-    if (![text hasPrefix:prefix] || [text containsString:@"#"]) return NO;
+    if (!text.length || text.length > 8192 ||
+        ![text hasPrefix:prefix] || [text containsString:@"#"]) return NO;
     NSMutableDictionary *query = [NSMutableDictionary dictionary];
     for (NSString *pair in [[text substringFromIndex:prefix.length]
                             componentsSeparatedByString:@"&"]) {
@@ -535,9 +539,20 @@ static BOOL ZSLFreeShopRoute(id schema, NSString *room) {
         if (!k.length || !v || query[k]) return NO;
         query[k] = v;
     }
+    // 外层白名单：只允许 type/url/room_id 三个参数且必须齐全
+    if (![[NSSet setWithArray:query.allKeys] isEqualToSet:
+            [NSSet setWithArray:@[@"type", @"url", @"room_id"]]]) return NO;
     if (![query[@"type"] isEqualToString:@"popup"] ||
         ![room isEqualToString:ZSLID(query[@"room_id"])] || ZSLPaidFields(query)) return NO;
     NSURLComponents *inner = [NSURLComponents componentsWithString:query[@"url"] ?: @""];
+    if (!inner || inner.user.length || inner.password.length || inner.port ||
+        inner.fragment.length) return NO;
+    // 内层 query 白名单：只允许 room_id（且必须与当前房间一致），其余一律跳过
+    for (NSURLQueryItem *item in inner.queryItems ?: @[]) {
+        if (![item.name isEqualToString:@"room_id"] ||
+            ![room isEqualToString:ZSLID(item.value)]) return NO;
+    }
+    if ((inner.queryItems.count > 1)) return NO; // room_id 重复也不采信
     return [inner.scheme isEqualToString:@"https"] &&
         [inner.host isEqualToString:@"lf-webcast-sourcecdn-tos.bytegecko.com"] &&
         [inner.path isEqualToString:
@@ -565,6 +580,7 @@ static NSDictionary *ZSLPlan(NSDictionary *detail, NSDictionary *seed) {
     if (now >= openTime) return @{@"action": @"expired"};
     if (joined) return @{@"action": @"joined"};
     if (!canKnown) return skip; // 参与资格未知不动作
+    if (!canParticipate) return skip; // 明确不可参与：任何任务都不执行（含购物粉丝团/观看/评论）
     // 顶层附加条件/限制
     NSString *conditionLabel = ZSLStr(detail[@"condition_label"]);
     NSString *buttonLabel = ZSLStr(detail[@"button_label"]);
@@ -661,8 +677,6 @@ static NSDictionary *ZSLPlan(NSDictionary *detail, NSDictionary *seed) {
                                    @"hasParticipate": @(joined)} mutableCopy];
     if (shopID) {
         plan[@"action"] = @"shopFans"; plan[@"taskID"] = shopID;
-    } else if (!canKnown || (!canParticipate && !watchID)) {
-        return skip;
     } else if (comment) {
         plan[@"action"] = @"comment"; plan[@"taskID"] = commentID; plan[@"comment"] = comment;
     } else if (watchID) {
@@ -671,7 +685,7 @@ static NSDictionary *ZSLPlan(NSDictionary *detail, NSDictionary *seed) {
         plan[@"watchData"] = watchData ?: @{};
         plan[@"watchRemaining"] = @(watchRemaining);
         plan[@"taskActivityID"] = ZSLID(detail[@"task_activity_id"]) ?: @"";
-    } else if (allFulfilled && canParticipate) {
+    } else if (allFulfilled) { // canParticipate 已在上方确认为 YES
         plan[@"action"] = @"participate";
     } else {
         return skip;
@@ -915,7 +929,9 @@ static void ZSLGroupTick(void) {
 
 #pragma mark - Tick 与 Hooks
 
+static void ZSLInstall(void);
 static void ZSLTick(void) {
+    ZSLInstall(); // 已有 2 秒 tick 顺带幂等补装（类懒加载时不用等 bundle/前台事件）
     if (!DKPrefBool(@"DYKillerLiveSuperLucky") || ZSLBusy || !ZSLHostCurrent()) return;
     ZSLGroupTick(); // 团购页面本身可能是 presented，先处理
     if (ZSLHost.presentedViewController) return; // 有弹窗/面板时不打扰电商流程
@@ -959,24 +975,20 @@ static void ZSLHookSetStore(id self, SEL cmd, id store) {
 }
 
 static void ZSLInstall(void) {
-    if (!ZSLOOrigViewDidAppear)
-        DKLAHook(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
-                (IMP)ZSLHookViewDidAppear, &ZSLOOrigViewDidAppear);
-    if (!ZSLOOrigRoomActive)
-        DKLAHook(@"IESLiveAudienceViewController", NSSelectorFromString(@"roomDidBecomeActive:"),
-                (IMP)ZSLHookRoomActive, &ZSLOOrigRoomActive);
-    if (!ZSLOOrigRoomResign)
-        DKLAHook(@"IESLiveAudienceViewController", NSSelectorFromString(@"roomWillResignActive:"),
-                (IMP)ZSLHookRoomResign, &ZSLOOrigRoomResign);
-    if (!ZSLOOrigLeave)
-        DKLAHook(@"IESLiveAudienceViewController", NSSelectorFromString(@"onStartLeaveRoomAnimation"),
-                (IMP)ZSLHookLeave, &ZSLOOrigLeave);
-    if (!ZSLOOrigSetPanel)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"setHybridLotteryPanel:"),
-                (IMP)ZSLHookSetPanel, &ZSLOOrigSetPanel);
-    if (!ZSLOOrigSetStore)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"setStore:"),
-                (IMP)ZSLHookSetStore, &ZSLOOrigSetStore);
+    // 带签名校验安装（编码按各 hook 函数现有假设写：对象参 @、BOOL 参 B）；
+    // 类未加载静默等重试，签名不符记日志跳过、不回落类方法。
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
+                         (IMP)ZSLHookViewDidAppear, &ZSLOOrigViewDidAppear, "v@:B");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"roomDidBecomeActive:"),
+                         (IMP)ZSLHookRoomActive, &ZSLOOrigRoomActive, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"roomWillResignActive:"),
+                         (IMP)ZSLHookRoomResign, &ZSLOOrigRoomResign, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"onStartLeaveRoomAnimation"),
+                         (IMP)ZSLHookLeave, &ZSLOOrigLeave, "v@:");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"setHybridLotteryPanel:"),
+                         (IMP)ZSLHookSetPanel, &ZSLOOrigSetPanel, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"setStore:"),
+                         (IMP)ZSLHookSetStore, &ZSLOOrigSetStore, "v@:@");
 }
 
 __attribute__((constructor)) static void DKSuperLuckyInit(void) {
@@ -984,6 +996,8 @@ __attribute__((constructor)) static void DKSuperLuckyInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                        (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ ZSLInstall(); });
+    // 类懒加载时靠新 bundle 加载/App 回前台幂等补装（另有 2 秒 tick 补装兜底）。
+    DKLARetryInstallOnLoad(^{ ZSLInstall(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         static NSTimer *timer;
