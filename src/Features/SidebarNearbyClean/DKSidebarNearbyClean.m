@@ -1,5 +1,5 @@
 // DKSidebarNearbyClean.m — 左侧边栏隐藏「常用小程序」+ 同城隐藏「团购」入口（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:27:39
+// 版本日期: 2026-12-28 20:22:24
 //
 // 研究结论（audit-41.7/classes.json 135314 类 + AwemeCore 属性/方法类型编码
 // 实测 + 字符串表；下列类/selector/签名逐一核实存在）：
@@ -149,8 +149,10 @@
 // 生效时机：侧边栏模块在侧边栏数据组装时判定、同城入口在设置数据下发/
 // 读取/显示组装时判定；开关变更后重新进入同城页并下拉刷新最稳（已缓存
 // 并已组装到显示层的旧数据要等刷新重新下发才会被过滤；显示层兜底在
-// 入口 view 重新配置时生效）。setter 过滤是破坏性的：关掉开关后已过滤
-// 掉的团购入口要等同城设置数据重新下发（重进/刷新）才回来。
+// 入口 view 重新配置时生效）。模型字段过滤写回前保存原始值，关掉开关
+// 后下次经 getter/setter 读到该模型时自动恢复，不等重新下发；已组装
+// 到显示层的旧数据仍要等刷新。setter 写回前校验编码为 v@:@，深过滤
+// 带总节点预算（6000）防大模型卡顿，预算耗尽剩余原样放行。
 
 #import "DKUtils.h"
 #import <Foundation/Foundation.h>
@@ -190,6 +192,25 @@ static NSString *DKSNString(id object, NSString *key) {
     if ([value isKindOfClass:NSString.class]) return value;
     if ([value isKindOfClass:NSNumber.class]) return [value stringValue];
     return nil;
+}
+
+#pragma mark - 深过滤节点预算
+
+// 一次顶层深过滤的总节点额度：过滤遍历、团购识别、子树统计共用，
+// 耗尽后剩余部分原样放行（已过滤部分照常隐藏），防超大模型/数组
+// 在 getter 热路径上卡顿。显示层单项识别（不在深过滤内）不受额度限。
+static __thread long DKSNNodeBudget;
+static __thread NSUInteger DKSNFilterDepth;
+
+static BOOL DKSNConsumeNode(void) {
+    if (DKSNFilterDepth == 0) return YES;
+    if (DKSNNodeBudget <= 0) return NO;
+    DKSNNodeBudget--;
+    return YES;
+}
+
+static BOOL DKSNBudgetExhausted(void) {
+    return DKSNFilterDepth > 0 && DKSNNodeBudget <= 0;
 }
 
 #pragma mark - 团购入口识别
@@ -244,6 +265,7 @@ static void DKSNLogHit(NSString *source, NSString *entryName) {
 
 static BOOL DKSNIsGroupBuyItemInternal(id item, NSUInteger depth, NSString **matchedName) {
     if (!item || item == NSNull.null || depth > 3) return NO;
+    if (!DKSNConsumeNode()) return NO;
     if ([item isKindOfClass:NSString.class]) {
         NSString *text = item;
         if (DKSNIsGroupBuyTitle(text) || DKSNIsGroupBuyIdentifier(text)) {
@@ -294,6 +316,7 @@ static BOOL DKSNIsGroupBuyItemInternal(id item, NSUInteger depth, NSString **mat
     id clickEvents = DKSNRead(item, @"clickEvents");
     if ([clickEvents isKindOfClass:NSArray.class]) {
         for (id event in (NSArray *)clickEvents) {
+            if (DKSNBudgetExhausted()) break;
             if (DKSNIsGroupBuyItemInternal(event, depth + 1, matchedName)) return YES;
         }
     }
@@ -324,6 +347,7 @@ static void DKSNSubtreeTitleStats(id item, NSUInteger depth,
                                   NSUInteger *titleCount,
                                   NSString **grouponName) {
     if (!item || item == NSNull.null || depth > 4 || *titleCount > 3) return;
+    if (!DKSNConsumeNode()) return;
     NSString *matchedName = nil;
     if (DKSNIsGroupBuyItem(item, &matchedName)) {
         (*titleCount)++;
@@ -336,6 +360,7 @@ static void DKSNSubtreeTitleStats(id item, NSUInteger depth,
         }
     }
     for (id child in DKSNChildElements(item) ?: @[]) {
+        if (DKSNBudgetExhausted()) return;
         DKSNSubtreeTitleStats(child, depth + 1, titleCount, grouponName);
         if (*titleCount > 3) return;
     }
@@ -422,25 +447,138 @@ static NSArray<NSString *> *DKSNModelJSONStringFields(void) {
     return fields;
 }
 
-static void DKSNWriteField(id object, NSString *field, id newValue) {
-    if (!field.length) return;
+// 签名归一（定义在下方 swizzle 一节），setter 编码校验先用。
+static void DKSNNormalizeEncoding(const char *encoding, char *out, NSUInteger capacity);
+
+// 写回前校验 setter 编码确为 v@:@（对象参数）：字段名猜的 setter 若实际
+// 收 BOOL/整数/结构体，把对象指针传进去会写坏宿主数据，一律不写。
+static BOOL DKSNSetterAcceptsObject(id object, NSString *field, SEL *outSetter) {
+    if (!object || !field.length) return NO;
     NSString *setterName = [NSString stringWithFormat:@"set%@%@:",
         [field substringToIndex:1].uppercaseString,
         [field substringFromIndex:1]];
     SEL setter = NSSelectorFromString(setterName);
-    if (![object respondsToSelector:setter]) return;
+    Method method = class_getInstanceMethod([object class], setter);
+    if (!method) return NO;
+    char normalized[160];
+    DKSNNormalizeEncoding(method_getTypeEncoding(method), normalized, sizeof(normalized));
+    if (strcmp(normalized, "v@:@") != 0) return NO;
+    if (outSetter) *outSetter = setter;
+    return YES;
+}
+
+static BOOL DKSNWriteField(id object, NSString *field, id newValue) {
+    SEL setter = NULL;
+    if (!DKSNSetterAcceptsObject(object, field, &setter)) return NO;
     @try {
         ((void (*)(id, SEL, id))objc_msgSend)(object, setter, newValue);
+        return YES;
     } @catch (__unused NSException *exception) {
+        return NO;
     }
 }
 
+#pragma mark - 原始值保存/恢复（关开关还原共享模型）
+
+// 深过滤写回共享模型前，把字段原始值存进 associated 字典
+// （field -> {o: 原始值, f: 已写回的过滤值}）。关开关后 getter/setter
+// 读到该模型时按原始值写回恢复，不再等服务端重新下发；隐藏效果与
+// 原先写回过滤一致（已真机确认），只是多了可恢复性。
+static char DKSNOriginalFieldsKey;
 static char DKSNLastFilteredKey;
+// 已保存原始值的字段总数：为 0 时恢复直接跳过，开关从未开过/已全部
+// 恢复后 getter 不做遍历。
+static long DKSNSavedOriginalCount;
+
+static void DKSNSaveOriginalField(id object, NSString *field, id original, id filtered) {
+    NSMutableDictionary *saved = objc_getAssociatedObject(object, &DKSNOriginalFieldsKey);
+    if (!saved) {
+        saved = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(object, &DKSNOriginalFieldsKey, saved,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSDictionary *entry = saved[field];
+    if (!entry) __sync_add_and_fetch(&DKSNSavedOriginalCount, 1);
+    id previousFiltered = entry[@"f"];
+    BOOL refiltering = entry &&
+        ((previousFiltered == NSNull.null && !original) ||
+         previousFiltered == original);
+    if (refiltering) {
+        // 对已过滤值再次过滤：原始值仍是最初那份，只更新过滤值记录。
+        saved[field] = @{ @"o": entry[@"o"], @"f": filtered ?: NSNull.null };
+    } else {
+        saved[field] = @{ @"o": original ?: NSNull.null, @"f": filtered ?: NSNull.null };
+    }
+}
+
+// 过滤写回：编码校验通过才写，写前保存原始值。
+static void DKSNWriteFilteredField(id object, NSString *field, id original, id filtered) {
+    if (!DKSNSetterAcceptsObject(object, field, NULL)) return;
+    DKSNSaveOriginalField(object, field, original, filtered);
+    DKSNWriteField(object, field, filtered);
+}
+
+static void DKSNRestoreValueInternal(id value, NSMutableSet<NSValue *> *visited,
+                                     NSUInteger *budget) {
+    if (!value || value == NSNull.null || !*budget) return;
+    if ([value isKindOfClass:NSString.class] ||
+        [value isKindOfClass:NSNumber.class]) return;
+    (*budget)--;
+    NSValue *pointer = [NSValue valueWithPointer:(__bridge void *)value];
+    if ([visited containsObject:pointer]) return;
+    [visited addObject:pointer];
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)value) {
+            if (!*budget) break;
+            DKSNRestoreValueInternal(item, visited, budget);
+        }
+        return;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (id item in [(NSDictionary *)value allValues]) {
+            if (!*budget) break;
+            DKSNRestoreValueInternal(item, visited, budget);
+        }
+        return;
+    }
+    // 模型：先按保存的原始值写回，再下探当前容器字段（嵌套模型可能
+    // 只在自己身上存了原始值、父字段指针没变）。
+    NSMutableDictionary *saved = objc_getAssociatedObject(value, &DKSNOriginalFieldsKey);
+    if (saved.count) {
+        NSDictionary *entries = [saved copy];
+        objc_setAssociatedObject(value, &DKSNOriginalFieldsKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __sync_sub_and_fetch(&DKSNSavedOriginalCount, (long)entries.count);
+        for (NSString *field in entries) {
+            id original = entries[field][@"o"];
+            DKSNWriteField(value, field, original == NSNull.null ? nil : original);
+        }
+    }
+    objc_setAssociatedObject(value, &DKSNLastFilteredKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (NSString *field in DKSNModelContainerFields()) {
+        if (!*budget) break;
+        DKSNRestoreValueInternal(DKSNRead(value, field), visited, budget);
+    }
+}
+
+// 关开关后读到曾被过滤的共享模型时恢复原始值（带环保护与节点预算；
+// 写回触发的嵌套恢复直接跳过，外层遍历会覆盖）。
+static void DKSNRestoreValue(id value) {
+    if (!value || DKSNSavedOriginalCount <= 0) return;
+    static __thread BOOL restoring;
+    if (restoring) return;
+    restoring = YES;
+    NSUInteger budget = 6000;
+    DKSNRestoreValueInternal(value, [NSMutableSet set], &budget);
+    restoring = NO;
+}
 
 static id DKSNFilteredValueInternal(id value, NSUInteger depth,
                                     NSMutableSet<NSValue *> *stack,
                                     NSString *source) {
     if (!value || value == NSNull.null || depth > 12) return value;
+    if (!DKSNConsumeNode()) return value; // 预算耗尽：剩余原样放行
     if ([value isKindOfClass:NSString.class]) {
         return DKSNFilteredJSONString(value, depth, stack, source);
     }
@@ -464,6 +602,13 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
         NSArray *array = value;
         NSMutableArray *kept = nil;
         for (NSUInteger i = 0; i < array.count; i++) {
+            if (DKSNBudgetExhausted()) {
+                if (kept) {
+                    [kept addObjectsFromArray:
+                        [array subarrayWithRange:NSMakeRange(i, array.count - i)]];
+                }
+                break;
+            }
             id item = array[i];
             NSString *matchedName = nil;
             if (DKSNIsGroupBuyItem(item, &matchedName) ||
@@ -496,6 +641,7 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
         });
         NSMutableDictionary *kept = nil;
         for (id key in dictionary) {
+            if (DKSNBudgetExhausted()) break; // kept 已是副本，剩余条目原样保留
             id item = dictionary[key];
             BOOL keyIsField = [key isKindOfClass:NSString.class] &&
                               [fieldKeys containsObject:key];
@@ -529,8 +675,10 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
         }
         result = kept ?: value;
     } else {
-        // 模型对象：按白名单字段下探，过滤后写回；返回原对象。
+        // 模型对象：按白名单字段下探，过滤后写回（原始值已保存，关开关
+        // 可恢复）；返回原对象。
         for (NSString *field in DKSNModelContainerFields()) {
+            if (DKSNBudgetExhausted()) break;
             id fieldValue = DKSNRead(value, field);
             if (!fieldValue) continue;
             // 悬浮挂件/小部件本身就是团购跳转（schema/jumpURL 含
@@ -541,18 +689,23 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
                 NSString *matchedName = nil;
                 if (DKSNIsGroupBuyItem(fieldValue, &matchedName)) {
                     DKSNLogHit(source, matchedName);
-                    DKSNWriteField(value, field, nil);
+                    DKSNWriteFilteredField(value, field, fieldValue, nil);
                     continue;
                 }
             }
             id filtered = DKSNFilteredValueInternal(fieldValue, depth + 1, stack, source);
-            if (filtered != fieldValue) DKSNWriteField(value, field, filtered);
+            if (filtered != fieldValue) {
+                DKSNWriteFilteredField(value, field, fieldValue, filtered);
+            }
         }
         for (NSString *field in DKSNModelJSONStringFields()) {
+            if (DKSNBudgetExhausted()) break;
             id fieldValue = DKSNRead(value, field);
             if (![fieldValue isKindOfClass:NSString.class]) continue;
             id filtered = DKSNFilteredJSONString(fieldValue, depth + 1, stack, source);
-            if (filtered != fieldValue) DKSNWriteField(value, field, filtered);
+            if (filtered != fieldValue) {
+                DKSNWriteFilteredField(value, field, fieldValue, filtered);
+            }
         }
         objc_setAssociatedObject(value, &DKSNLastFilteredKey,
                                  @(NSDate.timeIntervalSinceReferenceDate),
@@ -566,7 +719,11 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
 
 static id DKSNFilteredValue(id value, NSString *source) {
     if (!value) return value;
-    return DKSNFilteredValueInternal(value, 0, [NSMutableSet set], source);
+    if (DKSNFilterDepth == 0) DKSNNodeBudget = 6000; // 顶层统一总节点预算
+    DKSNFilterDepth++;
+    id result = DKSNFilteredValueInternal(value, 0, [NSMutableSet set], source);
+    DKSNFilterDepth--;
+    return result;
 }
 
 #pragma mark - 防御式 swizzle（原 IMP 注册表）
@@ -699,24 +856,34 @@ static NSString *DKSNSourceName(id owner, SEL selector) {
 static id DKSNNearbyGetterHook(id owner, SEL selector) {
     IMP original = DKSNOriginalFor(owner, selector);
     id value = original ? ((id (*)(id, SEL))original)(owner, selector) : nil;
-    return DKSNNearbyEnabled() ? DKSNFilteredValue(value, DKSNSourceName(owner, selector))
-                               : value;
+    if (DKSNNearbyEnabled()) {
+        return DKSNFilteredValue(value, DKSNSourceName(owner, selector));
+    }
+    DKSNRestoreValue(value); // 关开关：共享模型恢复原始值
+    return value;
 }
 
 // 同城数据 getter（带一个对象参数，如 getSecondTabInfoWithCity:）
 static id DKSNNearbyGetterArgHook(id owner, SEL selector, id argument) {
     IMP original = DKSNOriginalFor(owner, selector);
     id value = original ? ((id (*)(id, SEL, id))original)(owner, selector, argument) : nil;
-    return DKSNNearbyEnabled() ? DKSNFilteredValue(value, DKSNSourceName(owner, selector))
-                               : value;
+    if (DKSNNearbyEnabled()) {
+        return DKSNFilteredValue(value, DKSNSourceName(owner, selector));
+    }
+    DKSNRestoreValue(value);
+    return value;
 }
 
 // 同城数据 setter / update 入口：入参先过滤再走原实现
 static void DKSNNearbySetterHook(id owner, SEL selector, id value) {
     IMP original = DKSNOriginalFor(owner, selector);
     if (!original) return;
-    id filtered = DKSNNearbyEnabled()
-        ? DKSNFilteredValue(value, DKSNSourceName(owner, selector)) : value;
+    id filtered = value;
+    if (DKSNNearbyEnabled()) {
+        filtered = DKSNFilteredValue(value, DKSNSourceName(owner, selector));
+    } else {
+        DKSNRestoreValue(value);
+    }
     ((void (*)(id, SEL, id))original)(owner, selector, filtered);
 }
 
@@ -725,8 +892,12 @@ static BOOL DKSNCardUpdateHook(id owner, SEL selector, NSInteger cardType,
                                id data, id msgID) {
     IMP original = DKSNOriginalFor(owner, selector);
     if (!original) return NO;
-    id filtered = DKSNNearbyEnabled()
-        ? DKSNFilteredValue(data, DKSNSourceName(owner, selector)) : data;
+    id filtered = data;
+    if (DKSNNearbyEnabled()) {
+        filtered = DKSNFilteredValue(data, DKSNSourceName(owner, selector));
+    } else {
+        DKSNRestoreValue(data);
+    }
     return ((BOOL (*)(id, SEL, NSInteger, id, id))original)(
         owner, selector, cardType, filtered, msgID);
 }
@@ -735,8 +906,12 @@ static BOOL DKSNCardUpdateHook(id owner, SEL selector, NSInteger cardType,
 static void DKSNCardAutoRefreshHook(id owner, SEL selector, NSInteger cardType, id data) {
     IMP original = DKSNOriginalFor(owner, selector);
     if (!original) return;
-    id filtered = DKSNNearbyEnabled()
-        ? DKSNFilteredValue(data, DKSNSourceName(owner, selector)) : data;
+    id filtered = data;
+    if (DKSNNearbyEnabled()) {
+        filtered = DKSNFilteredValue(data, DKSNSourceName(owner, selector));
+    } else {
+        DKSNRestoreValue(data);
+    }
     ((void (*)(id, SEL, NSInteger, id))original)(owner, selector, cardType, filtered);
 }
 
@@ -768,6 +943,8 @@ static void DKSNRefreshSelectedHook(id owner, SEL selector, id model,
             if (count && adjustedIndex >= count) adjustedIndex = count - 1;
             if (!count) adjustedIndex = 0;
         }
+    } else {
+        DKSNRestoreValue(model);
     }
     ((void (*)(id, SEL, id, NSUInteger))original)(
         owner, selector, filtered, adjustedIndex);
@@ -887,8 +1064,12 @@ static id DKSNEngineElementHook(id owner, SEL selector, id jsonString, id global
     }
     id element = ((id (*)(id, SEL, id, id))original)(
         owner, selector, filteredString, globalParams);
-    if (DKSNNearbyEnabled() && element) {
-        DKSNFilteredValue(element, DKSNSourceName(owner, selector));
+    if (element) {
+        if (DKSNNearbyEnabled()) {
+            DKSNFilteredValue(element, DKSNSourceName(owner, selector));
+        } else {
+            DKSNRestoreValue(element);
+        }
     }
     return element;
 }
@@ -902,8 +1083,12 @@ static id DKSNEngineSingleArgHook(id owner, SEL selector, id argument) {
                                              DKSNSourceName(owner, selector));
     }
     id result = ((id (*)(id, SEL, id))original)(owner, selector, filteredArgument);
-    if (DKSNNearbyEnabled() && result) {
-        result = DKSNFilteredValue(result, DKSNSourceName(owner, selector));
+    if (result) {
+        if (DKSNNearbyEnabled()) {
+            result = DKSNFilteredValue(result, DKSNSourceName(owner, selector));
+        } else {
+            DKSNRestoreValue(result);
+        }
     }
     return result;
 }
