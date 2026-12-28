@@ -1,5 +1,5 @@
 // DKLiveRoomClean.m — 直播间内隐藏功能组（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:03:21
+// 版本日期: 2026-12-28 17:55:00
 //
 // Zhu 原话「直播间内的隐藏功能也加上」：直播间界面元素按需隐藏，
 // 每项独立开关、默认关，关时零影响（hook 只透传原实现）。
@@ -62,18 +62,54 @@
 //    topContainer/bottomContainer）、IESLiveECRoomProfileInfoView、
 //    IESLiveLifeRoomProfileInfoView（电商/本地生活房间的同位信息栏）。
 //
+// 0.7.7.8 补齐（对照 DYYY 直播界面净化清单与 DY778，类名均经
+// audit-41.7/classes.json 核实存在；DYYY 有而本文件此前没有的）：
+//   8)  HideRankEntrance 隐藏直播热榜：Swift 版
+//       IESLiveDynamicRankListEntranceView（ObjC 同名类 41.7 已不存在）
+//       + IESLiveMatrixEntranceView（矩阵/人气入口）。
+//   9)  HideWelfareEntrance 隐藏红包悬浮：IESLiveShortTouchActionView /
+//       IESLiveLotteryAnimationViewNew /
+//       IESLiveConfigurableShortTouchEntranceView /
+//       IESLiveRedEnvelopeAniLynxView（+其基类 LynxBaseView）。
+//       只藏悬浮入口，红包助手走面板发现、不受影响。
+//   10) HideKTVSong 隐藏直播点歌：IESLiveKTVSongIndicatorView。
+//   11) HideGoods 隐藏商品推广：IESECLivePluginLayoutView /
+//       IESECLiveCardSizeComponent / IESECLiveGoodsCardView /
+//       IESLiveBottomRightCardView /
+//       IESLiveGameCPExplainCardContainerImpl /
+//       IESLiveActivityBannnerView（活动横幅一并）。
+//   12) HideHotMessage 隐藏大家在说：IESLiveHotMessageView。
+//   13) HideSticker 隐藏文字贴纸：IESLiveStickerView +
+//       IESLivePreAnnouncementPanelViewNew（预约直播面板）。
+//   14) HideGiftChallenge 隐藏礼物挑战：IESLiveGroupLiveComponentView。
+//   15) HideEnterEffect 隐藏进场特效：Swift 会员/视频进场视图两类
+//       （IESLivePrivilegeEntryView 子类；与进房提示分开开关）。
+//       DYYY 的 PlatformCanvasView+Lynx 通用画布判定误伤面大，未纳入。
+//   16) HideCellularAlert 隐藏流量提醒：AWELiveFlowAlertView。
+//   17) HideLivePlayground 隐藏直播广场：IESLiveFeedDrawerEntranceView。
+//   18) HideLiveDiscovery 隐藏直播发现：
+//       AWEFeedLiveTabRevisitControlView（直播页回访/发现控件）。
+//   19) HideEnterLiveTip 隐藏进入直播提示：AWELiveFeedStatusLabel +
+//       AWELivePrestreamGuideView（只藏标签/引导本身，不藏祖先容器，
+//       比 DYYY 藏祖父视图保守；自动进房由 LiveAssist 的
+//       禁用自动进入直播开关单独控制）。
+//   20) 房间按钮组（IESLiveButton 按 accessibilityLabel 匹配、只藏
+//       按钮本身可恢复，DYYY 是 removeFromSuperview/藏父视图）：
+//       HideClearButton 退出清屏、HideMirrorButton 投屏、
+//       HideFullscreenButton 横屏、HideCloseButton 关闭（标签
+//       「关闭」/「退出直播」，或按钮直属 HTSLive4LayerContainerView
+//       ——DYYY 同款判定；IESLiveLayoutPlaceholderView 是通用布局
+//       占位类、藏它误伤面不明，未纳入）。
+//   礼物展馆（DYYY 靠 BDXWebView 标题含「任务/活动Banner」匹配）
+//   是通用 WebView 标题判定、误伤面大，未纳入。
+//
 // 未做（定位不准，宁缺毋滥）：
 //   - 礼物飘屏横幅：见上 2)，无展示视图类证据。
 //   - 右下角购物/小黄车：IESLiveECRoomCart 是 MTLModel 数据模型，
 //     入口疑似 IESLiveToolbar 的 slot item，无独立视图类证据；
 //     隐藏底部互动栏（第 6 项）会连带藏掉工具栏内的入口。
-//   - 福袋/红包悬浮入口：转储里只有 IESLiveWelfareToolbarView
-//     （工具栏福利图标动画视图，证据弱）与大量 IM 红包类，
-//     无直播间悬浮入口视图类证据。
-//   - 人气榜入口：只有电商/本地生活的
-//     IESLiveECDynamicRankListEntranceView /
-//     IESLiveLifeDynamicRankListEntranceView，通用房间人气榜入口
-//     未定位到，不单独做。
+//   - 福袋/红包悬浮入口与人气榜入口：0.7.7.8 已按 DYYY 清单补齐
+//     （第 8/9 项），电商/本地生活的人气榜入口类未单独纳入。
 //   - 连麦/PK 浮层：IESLivePKGuestScoreView 只是嘉宾比分小组件，
 //     藏它可能只剩 PK 条框体；连麦入口无独立浮层视图类证据。
 //
@@ -111,6 +147,23 @@ static NSString *const DKLRKeyHidePublicScreen  = @"DYKillerLiveHidePublicScreen
 static NSString *const DKLRKeyHideDanmaku       = @"DYKillerLiveHideDanmaku";
 static NSString *const DKLRKeyHideBottomBar     = @"DYKillerLiveHideBottomBar";
 static NSString *const DKLRKeyHideAnchorInfo    = @"DYKillerLiveHideAnchorInfo";
+static NSString *const DKLRKeyHideRankEntrance  = @"DYKillerLiveHideRankEntrance";
+static NSString *const DKLRKeyHideWelfareEntrance = @"DYKillerLiveHideWelfareEntrance";
+static NSString *const DKLRKeyHideKTVSong       = @"DYKillerLiveHideKTVSong";
+static NSString *const DKLRKeyHideGoods         = @"DYKillerLiveHideGoods";
+static NSString *const DKLRKeyHideHotMessage    = @"DYKillerLiveHideHotMessage";
+static NSString *const DKLRKeyHideSticker       = @"DYKillerLiveHideSticker";
+static NSString *const DKLRKeyHideGiftChallenge = @"DYKillerLiveHideGiftChallenge";
+static NSString *const DKLRKeyHideEnterEffect   = @"DYKillerLiveHideEnterEffect";
+static NSString *const DKLRKeyHideCellularAlert = @"DYKillerLiveHideCellularAlert";
+static NSString *const DKLRKeyHideLivePlayground = @"DYKillerLiveHideLivePlayground";
+static NSString *const DKLRKeyHideLiveDiscovery = @"DYKillerLiveHideLiveDiscovery";
+static NSString *const DKLRKeyHideEnterLiveTip  = @"DYKillerLiveHideEnterLiveTip";
+// 房间按钮组（按 accessibilityLabel 匹配，不走类名表）。
+static NSString *const DKLRKeyHideClearButton   = @"DYKillerLiveHideClearButton";
+static NSString *const DKLRKeyHideMirrorButton  = @"DYKillerLiveHideMirrorButton";
+static NSString *const DKLRKeyHideFullscreenButton = @"DYKillerLiveHideFullscreenButton";
+static NSString *const DKLRKeyHideCloseButton   = @"DYKillerLiveHideCloseButton";
 
 // 开关 -> 目标视图类名表（类名证据见文件头）。
 static NSDictionary<NSString *, NSArray<NSString *> *> *DKLRTargets(void) {
@@ -169,6 +222,55 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *DKLRTargets(void) {
                 @"IESLiveECRoomProfileInfoView",
                 @"IESLiveLifeRoomProfileInfoView",
             ],
+            DKLRKeyHideRankEntrance: @[
+                @"_TtC18IESLiveRevenueImpl34IESLiveDynamicRankListEntranceView",
+                @"IESLiveMatrixEntranceView",
+            ],
+            DKLRKeyHideWelfareEntrance: @[
+                @"IESLiveShortTouchActionView",
+                @"IESLiveLotteryAnimationViewNew",
+                @"IESLiveConfigurableShortTouchEntranceView",
+                @"IESLiveRedEnvelopeLynxBaseView",
+                @"IESLiveRedEnvelopeAniLynxView",
+            ],
+            DKLRKeyHideKTVSong: @[
+                @"IESLiveKTVSongIndicatorView",
+            ],
+            DKLRKeyHideGoods: @[
+                @"IESECLivePluginLayoutView",
+                @"IESECLiveCardSizeComponent",
+                @"IESECLiveGoodsCardView",
+                @"IESLiveBottomRightCardView",
+                @"IESLiveGameCPExplainCardContainerImpl",
+                @"IESLiveActivityBannnerView",
+            ],
+            DKLRKeyHideHotMessage: @[
+                @"IESLiveHotMessageView",
+            ],
+            DKLRKeyHideSticker: @[
+                @"IESLiveStickerView",
+                @"IESLivePreAnnouncementPanelViewNew",
+            ],
+            DKLRKeyHideGiftChallenge: @[
+                @"IESLiveGroupLiveComponentView",
+            ],
+            DKLRKeyHideEnterEffect: @[
+                @"_TtC18IESLiveRevenueImpl32IESLiveSwiftDynamicUserEnterView",
+                @"_TtC18IESLiveRevenueImpl35IESLiveSwiftVideoLayerUserEnterView",
+            ],
+            DKLRKeyHideCellularAlert: @[
+                @"AWELiveFlowAlertView",
+            ],
+            DKLRKeyHideLivePlayground: @[
+                @"IESLiveFeedDrawerEntranceView",
+            ],
+            DKLRKeyHideLiveDiscovery: @[
+                @"AWEFeedLiveTabRevisitControlView",
+            ],
+            DKLRKeyHideEnterLiveTip: @[
+                @"AWELiveFeedStatusLabel",
+                @"AWELivePrestreamGuideView",
+            ],
         };
     });
     return targets;
@@ -201,10 +303,8 @@ static NSString *DKLRKeyForObject(id object) {
 
 static char kDKLRHiddenByUsKey;
 
-static void DKLRApplyToView(UIView *view) {
-    if (![view isKindOfClass:UIView.class]) return;
-    NSString *key = DKLRKeyForObject(view);
-    if (!key) return;
+static void DKLRApplyKeyToView(UIView *view, NSString *key) {
+    if (![view isKindOfClass:UIView.class] || !key) return;
     BOOL marked = objc_getAssociatedObject(view, &kDKLRHiddenByUsKey) != nil;
     if (DKPrefBool(key)) {
         // 只藏当前可见的并打标记；抖音自己藏着的不打标记，避免误恢复。
@@ -218,6 +318,31 @@ static void DKLRApplyToView(UIView *view) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         view.hidden = NO;
     }
+}
+
+// 房间按钮组：IESLiveButton（含 HTSLiveButton）按 accessibilityLabel
+// 判定归属开关；关闭按钮另认直属 HTSLive4LayerContainerView（DYYY 同款）。
+static NSString *DKLRButtonKeyForView(UIView *view) {
+    static Class buttonClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ buttonClass = NSClassFromString(@"IESLiveButton"); });
+    if (!buttonClass || ![view isKindOfClass:buttonClass]) return nil;
+    NSString *label = view.accessibilityLabel;
+    if ([label isEqualToString:@"退出清屏"]) return DKLRKeyHideClearButton;
+    if ([label isEqualToString:@"投屏"]) return DKLRKeyHideMirrorButton;
+    if ([label isEqualToString:@"横屏"]) return DKLRKeyHideFullscreenButton;
+    if ([label isEqualToString:@"关闭"] || [label isEqualToString:@"退出直播"])
+        return DKLRKeyHideCloseButton;
+    Class layerClass = NSClassFromString(@"HTSLive4LayerContainerView");
+    if (layerClass && [view.superview isKindOfClass:layerClass])
+        return DKLRKeyHideCloseButton;
+    return nil;
+}
+
+static void DKLRApplyToView(UIView *view) {
+    if (![view isKindOfClass:UIView.class]) return;
+    NSString *key = DKLRKeyForObject(view) ?: DKLRButtonKeyForView(view);
+    if (key) DKLRApplyKeyToView(view, key);
 }
 
 // 扫窗口视图树立即应用/恢复（开关变更、回前台时）。
@@ -344,6 +469,26 @@ static void DKLRWindowHook(id owner, SEL selector) {
     DKLRApplyToView(owner);
 }
 
+// 房间按钮组专用 originals 表（不进类名表，免得所有 IESLiveButton
+// 被映射到同一个开关）。
+static NSMapTable<Class, NSValue *> *DKLROriginalsButton(void) {
+    static NSMapTable<Class, NSValue *> *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = [NSMapTable mapTableWithKeyOptions:
+                   NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                   valueOptions:NSPointerFunctionsStrongMemory];
+    });
+    return map;
+}
+
+static void DKLRButtonLayoutHook(id owner, SEL selector) {
+    IMP original = DKLROriginalFor(DKLROriginalsButton(), owner);
+    if (original) ((void (*)(id, SEL))original)(owner, selector);
+    NSString *key = DKLRButtonKeyForView(owner);
+    if (key) DKLRApplyKeyToView(owner, key);
+}
+
 #pragma mark - 安装与开关变更
 
 static void DKLRInstall(void) {
@@ -365,6 +510,10 @@ static void DKLRInstall(void) {
                      (IMP)DKLRWindowHook);
         }
     }
+    DKLRHook(DKLROriginalsButton(), @"IESLiveButton", @"layoutSubviews",
+             (IMP)DKLRButtonLayoutHook);
+    DKLRHook(DKLROriginalsButton(), @"HTSLiveButton", @"layoutSubviews",
+             (IMP)DKLRButtonLayoutHook);
 }
 
 // 本组开关上次读到的值；NSUserDefaults 变化时确有改变才扫树，
@@ -380,7 +529,13 @@ static BOOL DKLRRefreshLastValues(void) {
     NSMutableDictionary<NSString *, NSNumber *> *last = DKLRLastValues();
     BOOL changed = NO;
     @synchronized (last) {
-        for (NSString *key in DKLRTargets()) {
+        NSMutableArray<NSString *> *keys =
+            [DKLRTargets().allKeys mutableCopy];
+        [keys addObjectsFromArray:@[DKLRKeyHideClearButton,
+                                    DKLRKeyHideMirrorButton,
+                                    DKLRKeyHideFullscreenButton,
+                                    DKLRKeyHideCloseButton]];
+        for (NSString *key in keys) {
             NSNumber *value = @(DKPrefBool(key));
             if (![last[key] isEqualToNumber:value]) {
                 last[key] = value;
