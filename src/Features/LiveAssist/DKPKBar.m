@@ -1,5 +1,5 @@
 // DKPKBar.m — PK 进度条（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:10:00
+// 版本日期: 2026-12-28 20:22:16
 // 接口借鉴社区同类插件（MIT）的 PK 条模块：
 // 原生 IM 推送 method/字段号、官方 PK 条无障碍标签与红蓝轨道几何；本文件为独立重写。
 // 开关：DYKillerLivePKBar（默认关）。独立工作：自己 hook 原生 IM 分发取比分，
@@ -51,6 +51,23 @@ static NSString *ZPKIdentifier(id v) {
     for (NSUInteger i = 0; i < s.length; i++)
         if ([s characterAtIndex:i] != '0') return s;
     return nil;
+}
+
+// 比分串转 long long 并限幅：数字串可长达 20 位，直接 longLongValue
+// 会溢出；幅值钳到 4e18，两边作差仍在 int64 范围内不溢出。
+static long long ZPKClampedScore(NSString *digits) {
+    const long long cap = 4000000000000000000LL;
+    if (!digits.length) return 0;
+    BOOL neg = [digits hasPrefix:@"-"];
+    long long value = 0;
+    for (NSUInteger i = neg ? 1 : 0; i < digits.length; i++) {
+        unichar c = [digits characterAtIndex:i];
+        if (c < '0' || c > '9') break;
+        long long digit = c - '0';
+        if (value > (cap - digit) / 10) { value = cap; break; }
+        value = value * 10 + digit;
+    }
+    return neg ? -value : value;
 }
 
 static NSString *ZPKGrouped(NSString *digits) {
@@ -502,11 +519,14 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
 @property(nonatomic, copy) NSArray *teamScores;  // [{side, score}]
 @property(nonatomic, strong) NSDate *updated;
 @property(nonatomic) uint64_t lastClock;
+@property(nonatomic) NSTimeInterval lastScanAt;
+@property(nonatomic) NSUInteger invisibleRetries;
 @property(nonatomic) BOOL finished;
 @property(nonatomic, strong) NSMutableOrderedSet *retired;
 + (instancetype)shared;
 - (void)bindHost:(UIViewController *)host room:(NSString *)room;
 - (void)unbindHost:(UIViewController *)host;
+- (void)resumeIfNeededForHost:(UIViewController *)host;
 - (void)consumeMethod:(NSString *)method payload:(NSData *)payload;
 @end
 
@@ -530,7 +550,7 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
         [self clearDisplay];
         self.anchor = nil;
         self.battle = nil; self.battleRefs = nil; self.seats = nil; self.teamScores = nil;
-        self.updated = nil; self.lastClock = 0; self.finished = NO;
+        self.updated = nil; self.lastClock = 0; self.lastScanAt = 0; self.finished = NO;
         self.nodes = nil;
     }
     self.host = host;
@@ -545,16 +565,6 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
     [self tick];
 }
 
-- (void)unbindHost:(UIViewController *)host {
-    if (self.host != host) return;
-    [self clearDisplay];
-    self.host = nil; self.room = nil; self.anchor = nil;
-    self.battle = nil; self.battleRefs = nil; self.seats = nil; self.teamScores = nil; self.updated = nil;
-    self.nodes = nil;
-    [self.timer invalidate];
-    self.timer = nil;
-}
-
 - (void)clearDisplay {
     [self.link invalidate];
     self.link = nil;
@@ -562,24 +572,90 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
     self.overlay = nil;
 }
 
+// 关开关 / 无 host / host 不可见时 timer 与 displayLink 一起停，
+// 不留后台空转；恢复靠 bindHost（生命周期）、回前台与 layout 钩子。
+- (void)stopTimerAndLink {
+    [self clearDisplay];
+    [self.timer invalidate];
+    self.timer = nil;
+}
+
+- (BOOL)hostVisible {
+    UIViewController *host = self.host;
+    UIView *view = host.viewIfLoaded;
+    return host && view.window && !view.hidden && view.alpha > 0.01 &&
+           !host.presentedViewController;
+}
+
+// timer 因开关关/不可见停掉后，host 重新可见（layout/回前台）时恢复；
+// 只恢复已绑定的 host，不借 layout 抢绑相邻房间。
+- (void)resumeIfNeededForHost:(UIViewController *)host {
+    if (!host || self.host != host || !self.room.length || self.timer) return;
+    if (![self enabled] || ![self hostVisible]) return;
+    [self bindHost:host room:self.room];
+}
+
+- (void)unbindHost:(UIViewController *)host {
+    if (self.host != host) return;
+    self.invisibleRetries = 0;
+    [self stopTimerAndLink];
+    self.host = nil; self.room = nil; self.anchor = nil;
+    self.battle = nil; self.battleRefs = nil; self.seats = nil; self.teamScores = nil; self.updated = nil;
+    self.nodes = nil;
+}
+
 - (void)tick {
     UIViewController *host = self.host;
-    if (!host || ![self enabled] || !host.viewIfLoaded.window || host.presentedViewController) {
-        if (self.overlay) [self clearDisplay];
+    if (!host || ![self enabled] || ![self hostVisible]) {
+        [self stopTimerAndLink];
+        // 仅「开关开着但 host 暂不可见」时有界延迟重试几次（落定未必
+        // 触发 layout/appear）；关开关/无 host 不重试，等 bind/回前台。
+        if (host && [self enabled] && self.invisibleRetries < 5) {
+            self.invisibleRetries++;
+            __weak typeof(self) weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                // 直接 bind 走 tick 复核：仍不可见会停表并续下一次重试。
+                if (weak.host && weak.room.length && !weak.timer && [weak enabled])
+                    [weak bindHost:weak.host room:weak.room];
+            });
+        }
         return;
     }
+    self.invisibleRetries = 0;
     NSString *current = ZPKRoomID(host);
     if (current.length && ![current isEqual:self.room]) {
         [self bindHost:host room:current];
         return;
     }
-    self.anchor = ZPKAnchorUID(host, self.room) ?: self.anchor;
-    // 官方条定位（1s 节流即 timer 本身）
+    // anchor 解析失败或主播变化：清旧 anchor 及旧对局状态，绝不拿旧
+    // anchor 归边显示错边比分（无 anchor 时只剩官方标签兜底，左右
+    // 本就是己方/对方，不会错边）。首次解析成功（旧为 nil）不清状态，
+    // 推送可能先于 anchor 到达。
+    NSString *anchor = ZPKAnchorUID(host, self.room);
+    if (![anchor isEqual:self.anchor]) {
+        if (self.anchor.length) {
+            self.battle = nil; self.battleRefs = nil;
+            self.seats = nil; self.teamScores = nil; self.updated = nil;
+            self.finished = NO;
+            [self clearDisplay];
+        }
+        self.anchor = anchor;
+    }
+    // 官方条定位：有 PK 信号（对局数据新鲜）时 1s 扫一次尽快贴条；
+    // 无 PK 时降到 5s 扫一次，不每秒遍历视图树。
     if (self.nodes && !ZPKVisible(self.nodes.bar, host.view)) {
         [self clearDisplay];
         self.nodes = nil;
     }
-    if (!self.nodes) self.nodes = ZPKFind(host.view);
+    if (!self.nodes) {
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        BOOL pkSignal = self.updated && self.updated.timeIntervalSinceNow > -30;
+        if (now - self.lastScanAt >= (pkSignal ? 1 : 5)) {
+            self.lastScanAt = now;
+            self.nodes = ZPKFind(host.view);
+        }
+    }
     [self render];
 }
 
@@ -617,12 +693,15 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
     if (!mine || sides.count != 2) return nil;
     [sides removeObject:mine];
     NSString *other = sides.anyObject;
-    long long a = [bySide[mine] longLongValue], b = [bySide[other] longLongValue];
+    long long a = ZPKClampedScore(bySide[mine]), b = ZPKClampedScore(bySide[other]);
     long long gap = a >= b ? a - b : b - a;
     return @{@"left": bySide[mine], @"right": bySide[other], @"gap": [@(gap) stringValue]};
 }
 
 - (void)render {
+    // 推送回调也会走到这里：开关关 / 无 host / host 不可见时不建
+    // overlay 与 displayLink（停表状态不被推送唤醒）。
+    if (![self enabled] || ![self hostVisible]) { [self clearDisplay]; return; }
     if (!self.nodes) { if (self.overlay) [self clearDisplay]; return; }
     NSDictionary *scores = [self scores];
     if (!scores) {
@@ -630,7 +709,8 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
         NSString *left = ZPKLabelScore(self.nodes.mine.accessibilityLabel, NO);
         NSString *right = ZPKLabelScore(self.nodes.other.accessibilityLabel, YES);
         if (left && right) {
-            long long gap = llabs(left.longLongValue - right.longLongValue);
+            long long a = ZPKClampedScore(left), b = ZPKClampedScore(right);
+            long long gap = a >= b ? a - b : b - a;
             scores = @{@"left": left, @"right": right, @"gap": [@(gap) stringValue]};
         }
     }
@@ -843,6 +923,7 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
 #pragma mark - Hook 安装（生命周期 + 原生 IM 分发）
 
 static IMP ZPKOrigViewDidAppear, ZPKOrigViewDidDisappear, ZPKOrigDidEnterRoom, ZPKOrigRoomDidBecomeActive;
+static IMP ZPKOrigViewDidLayoutSubviews;
 static IMP ZPKOrigIMNormal, ZPKOrigIMDispatcher, ZPKOrigIMBase;
 
 static void ZPKViewDidAppear(id self_, SEL _cmd, BOOL animated) {
@@ -863,6 +944,11 @@ static void ZPKRoomDidBecomeActive(id self_, SEL _cmd, id room) {
     if (ZPKOrigRoomDidBecomeActive) ((void (*)(id, SEL, id))ZPKOrigRoomDidBecomeActive)(self_, _cmd, room);
     NSString *roomID = ZPKRoomID(room) ?: ZPKRoomID(self_);
     if (roomID.length) [[DKPKBarManager shared] bindHost:self_ room:roomID];
+}
+static void ZPKViewDidLayoutSubviews(id self_, SEL _cmd) {
+    if (ZPKOrigViewDidLayoutSubviews)
+        ((void (*)(id, SEL))ZPKOrigViewDidLayoutSubviews)(self_, _cmd);
+    [[DKPKBarManager shared] resumeIfNeededForHost:self_];
 }
 
 static NSSet *ZPKMethods(void) {
@@ -904,6 +990,22 @@ static void ZPKObservePacket(id packet) {
         : ZPKGet(ZPKGet(packet, @"object"), @"messagesArray");
     if (![list isKindOfClass:NSArray.class]) list = ZPKGet(packet, @"messages");
     if (![list isKindOfClass:NSArray.class]) return;
+    // 三个 IM 入口（Normal/Dispatcher/Base）会同步链式收到同一 packet：
+    // 按 packet + 消息列表 + 首尾消息身份在 1 秒内去重，只消费一次。
+    // 弱引用防地址复用误判；列表内容变了（首尾/条数不同）不算同一包。
+    static __weak id lastPacket, lastList, lastFirst, lastLast;
+    static NSUInteger lastCount;
+    static NSTimeInterval lastAt;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSArray *messages = list;
+    if ((packet == lastPacket || messages == lastList) &&
+        messages.count == lastCount &&
+        messages.firstObject == lastFirst && messages.lastObject == lastLast &&
+        now - lastAt < 1.0)
+        return;
+    lastPacket = packet; lastList = messages;
+    lastFirst = messages.firstObject; lastLast = messages.lastObject;
+    lastCount = messages.count; lastAt = now;
     NSUInteger budget = 500;
     for (id message in list) {
         if (!budget--) break;
@@ -934,13 +1036,35 @@ static BOOL ZPKInstallOne(NSString *clsName, NSString *selName, IMP imp, IMP *or
     method_getReturnType(m, ret, sizeof(ret));
     method_getArgumentType(m, 2, arg, sizeof(arg));
     if (ret[0] != 'v' || !strchr(argType, arg[0])) return NO;
+    // 对象参数不接受 block 编码 @?（两者不混同）。
+    if (arg[0] == '@' && arg[1] == '?') return NO;
+    DKLAHook(clsName, sel, imp, orig);
+    return *orig != NULL;
+}
+
+// 无参方法（viewDidLayoutSubviews）专用：签名须 v@: 才装。
+static BOOL ZPKInstallNoArg(NSString *clsName, NSString *selName, IMP imp, IMP *orig) {
+    if (*orig) return YES;
+    Class cls = NSClassFromString(clsName);
+    SEL sel = NSSelectorFromString(selName);
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char ret[8] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (ret[0] != 'v') return NO;
     DKLAHook(clsName, sel, imp, orig);
     return *orig != NULL;
 }
 
 static void ZPKInstall(void) {
+    if (ZPKOrigViewDidAppear && ZPKOrigViewDidDisappear && ZPKOrigDidEnterRoom &&
+        ZPKOrigRoomDidBecomeActive && ZPKOrigViewDidLayoutSubviews &&
+        ZPKOrigIMNormal && ZPKOrigIMDispatcher && ZPKOrigIMBase)
+        return;
     ZPKInstallOne(@"IESLiveAudienceViewController", @"viewDidAppear:",
                   (IMP)ZPKViewDidAppear, &ZPKOrigViewDidAppear, "Bc");
+    ZPKInstallNoArg(@"IESLiveAudienceViewController", @"viewDidLayoutSubviews",
+                    (IMP)ZPKViewDidLayoutSubviews, &ZPKOrigViewDidLayoutSubviews);
     ZPKInstallOne(@"IESLiveAudienceViewController", @"viewDidDisappear:",
                   (IMP)ZPKViewDidDisappear, &ZPKOrigViewDidDisappear, "Bc");
     ZPKInstallOne(@"IESLiveAudienceViewController", @"didEnterRoom:",
@@ -959,8 +1083,31 @@ static void ZPKInstall(void) {
 __attribute__((constructor)) static void DKPKBarInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ZPKInstall();
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                        object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { ZPKInstall(); }];
+        // 直播/IM 框架可能晚加载：新 bundle 加载 / 回前台 / 延迟数秒
+        // 重试补装（ZPKInstall 幂等）；回前台顺带恢复停掉的 timer。
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            void (^retry)(NSNotification *) = ^(__unused NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ZPKInstall(); });
+            };
+            [NSNotificationCenter.defaultCenter
+                addObserverForName:NSBundleDidLoadNotification
+                            object:nil queue:nil usingBlock:retry];
+            [NSNotificationCenter.defaultCenter
+                addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil queue:nil
+                        usingBlock:^(__unused NSNotification *note) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                ZPKInstall();
+                                DKPKBarManager *manager = [DKPKBarManager shared];
+                                [manager resumeIfNeededForHost:manager.host];
+                            });
+                        }];
+            for (NSNumber *delay in @[@0.5, @2, @5, @10]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ ZPKInstall(); });
+            }
+        });
     });
 }
