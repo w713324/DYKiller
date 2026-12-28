@@ -315,6 +315,8 @@ static NSString *const DKKeyPlaybackAppDownloadMode        = @"DYKillerPlaybackA
 
 static NSString *const DKKeyFilterLowLikes = @"DYKillerFilterLowLikes";
 static NSString *const DKKeyMinimumLikes = @"DYKillerMinimumLikes";
+// 推荐视频时限：整数天数，0 不筛选；只显示最近 N 天内发布的作品。
+static NSString *const DKKeyFilterTimeLimitDays = @"DYKillerFilterTimeLimitDays";
 static NSString *const DKKeyRemoveRecommendedLive = @"DYKillerRemoveRecommendedLive";
 static NSString *const DKKeyFilterRecommendedMusic = @"DYKillerFilterRecommendedMusic";
 static NSString *const DKKeyFilterRecommendedArticle = @"DYKillerFilterRecommendedArticle";
