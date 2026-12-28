@@ -126,8 +126,6 @@ BOOL DKSettingsListAllowsHighlight(UITableView *tableView, NSIndexPath *indexPat
 /// 在 source 旁弹说明气泡。点气泡无反应；点外部只收起气泡，这一下不传给下面的控件。
 void DKSettingsShowTip(UIView *source, NSString *text);
 
-/// 弹作者信息卡片，host 用来取窗口与深浅色。
-void DKSettingsShowAuthorCard(UIView *host);
 
 #ifdef __cplusplus
 }
