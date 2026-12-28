@@ -470,23 +470,4 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
     }
 }
 
-#pragma mark - 设置项注册
-
-// 已安装音频 tap 时按设置即时启停；首次安装仍需重启生效。
-static void DKAudioVisualizerPreferenceDidChange(void) {
-    if (DKAudioTapIsInstalled()) DKAudioTapSetEnabled(DKAudioSamplingWanted());
-}
-
-%ctor {
-    DKSettingsRegister(DKKeyAudioVizPosition, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeChoice(DKKeyAudioVizPosition, @"可视化位置",
-                                                 @[ @"关闭", @"胶囊上方水平", @"胶囊整栏环绕", @"拍摄圆键环绕" ]);
-        DKSettingsOnChange(item, ^{ DKAudioVisualizerPreferenceDidChange(); });
-        return DKSettingsNeedsRestart(DKSettingsWithInfo(item,
-            @"在悬浮玻璃底栏周围画随声音跳动的实时频谱，需开启「悬浮玻璃底栏」；选「关闭」不显示。移除拍摄按钮后「拍摄圆键环绕」不显示。"));
-    });
-    DKSettingsRegister(DKKeyAudioVizStyle, ^AWESettingItemModel *{
-        return DKSettingsWithInfo(DKMakeChoice(DKKeyAudioVizStyle, @"可视化形态", @[ @"离散条", @"连续流体" ]),
-            @"频谱的画法：离散条为一根根独立的竖条，连续流体为一条平滑起伏的轮廓。");
-    });
-}
+// 无液态玻璃版：可视化位置/形态设置项已移除（依赖悬浮玻璃底栏）。
