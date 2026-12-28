@@ -54,7 +54,7 @@ NSString *DKProgressPlayedOnlyStatus(void) {
 %ctor {
     %init;
     DKSettingsRegister(DKKeyProgressPlayedOnly, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyProgressPlayedOnly, @"进度条只显示已播时长",
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyProgressPlayedOnly, @"进度条只显示已播部分",
             @"进度条只显示已经播放的部分，不显示未播放的轨道；播放中与暂停时生效，拖动时仍显示完整进度条。"
             @"只作用于抖音正在显示的进度条：较短的视频默认不显示进度条，仍不显示；开启「进度条常显」后所有视频都按此显示。");
         return DKSettingsOnChange(item, ^{
