@@ -66,14 +66,20 @@ static NSString *ZLBID(id v) {
     }
     return s;
 }
-static NSString *ZLBRoomID(id obj) {
+static NSString *ZLBRoomIDInner(id obj, NSUInteger depth, NSHashTable *seen) {
+    if (!obj || depth > 8 || [seen containsObject:obj]) return nil;
+    [seen addObject:obj];
     NSString *room = ZLBID(ZLBGet(obj, @"roomID")) ?: ZLBID(ZLBGet(obj, @"roomIdStr")) ?:
                      ZLBID(ZLBGet(obj, @"roomId"));
     if (!room) {
         id model = ZLBGet(obj, @"roomModel");
-        if (model && model != obj) room = ZLBRoomID(model);
+        if (model && model != obj) room = ZLBRoomIDInner(model, depth + 1, seen);
     }
     return room;
+}
+static NSString *ZLBRoomID(id obj) {
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    return ZLBRoomIDInner(obj, 0, seen);
 }
 static UIViewController *ZLBTopVC(void) {
     UIWindow *win = nil;
@@ -137,6 +143,9 @@ static BOOL ZLBConditionFree(id condition) {
     if (type == 2) return [text containsString:@"关注"] && !ZLBTextPaid(text) &&
                           ![text containsString:@"粉丝团"];
     if (type == 3) {
+        // 口令条件同样走付费否决：付费字段已在上方 ZLBConditionPaid 查过，
+        // 这里再查付费文案（口令原文+描述+备注任一含送礼/钻/付费等信号即跳过，花钱不参与）
+        if (ZLBTextPaid(text)) return NO;
         NSString *phrase = ZLBStr(ZLBGet(condition, @"content"));
         return phrase.length > 0 && phrase.length <= 500;
     }
@@ -148,7 +157,9 @@ static BOOL ZLBConditionFree(id condition) {
 static BOOL ZLBLotteryEligible(id lottery) {
     if (!ZLBLotteryID(lottery)) return NO;
     id conditions = ZLBGet(lottery, @"conditionsArray");
-    if (![conditions isKindOfClass:NSArray.class] || [conditions count] > 32) return NO;
+    // 空条件不当免费：摘要未同步全时走完整条件同步等待，完整条件仍为空则拒绝（未知不参与）
+    if (![conditions isKindOfClass:NSArray.class] || ![conditions count] ||
+        [conditions count] > 32) return NO;
     for (id condition in conditions) if (!ZLBConditionFree(condition)) return NO;
     return YES;
 }
@@ -409,8 +420,8 @@ static void ZLBWebJoin(UIView *root, void (^done)(NSString *state)) {
 
 static __weak id ZLBFragment, ZLBStore;
 static __weak UIViewController *ZLBHost;
-static NSMutableSet<NSString *> *ZLBPhraseSent;
-static NSMutableSet<NSString *> *ZLBHandled;   // 已尝试/已跳过的 lotteryId
+static NSMutableOrderedSet<NSString *> *ZLBPhraseSent;
+static NSMutableOrderedSet<NSString *> *ZLBHandled;   // 已尝试/已跳过的 lotteryId（插入序，淘汰最旧）
 static NSMutableDictionary<NSString *, NSNumber *> *ZLBDetailAttempts;
 static BOOL ZLBBusy;
 static NSTimeInterval ZLBLastDrive;
@@ -421,9 +432,12 @@ static void ZLBScheduleDrive(void) {
                    dispatch_get_main_queue(), ^{ ZLBDrive(); });
 }
 static void ZLBMarkHandled(NSString *lotteryID) {
-    if (!ZLBHandled) ZLBHandled = [NSMutableSet set];
-    if (ZLBHandled.count > 256) [ZLBHandled removeAllObjects];
+    if (!ZLBHandled) ZLBHandled = [NSMutableOrderedSet orderedSet];
+    [ZLBHandled removeObject:lotteryID]; // 刷新为最新，避免当前场被淘汰后重复处理
     [ZLBHandled addObject:lotteryID];
+    // 满了只淘汰最旧一半，绝不整表清空（否则已处理场次会重新参与）
+    while (ZLBHandled.count > 256)
+        [ZLBHandled removeObjectsInRange:NSMakeRange(0, ZLBHandled.count / 2)];
 }
 static BOOL ZLBAlreadyParticipated(void) {
     if (!ZLBCanCall(ZLBFragment, @"userHasParticipatedCurrentVote", "Bc", "")) return NO;
@@ -591,13 +605,14 @@ static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
 // （面板「发送评论并参与」按钮可能由官方完成）。
 static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID, NSString *phrase) {
     if (!phrase.length) { ZLBOpenPanelAndJoin(lotteryID, roomID); return; }
-    if (!ZLBPhraseSent) ZLBPhraseSent = [NSMutableSet set];
+    if (!ZLBPhraseSent) ZLBPhraseSent = [NSMutableOrderedSet orderedSet];
     if ([ZLBPhraseSent containsObject:lotteryID]) {
         ZLBOpenPanelAndJoin(lotteryID, roomID);
         return;
     }
     [ZLBPhraseSent addObject:lotteryID];
-    if (ZLBPhraseSent.count > 256) [ZLBPhraseSent removeAllObjects];
+    while (ZLBPhraseSent.count > 256)
+        [ZLBPhraseSent removeObjectsInRange:NSMakeRange(0, ZLBPhraseSent.count / 2)];
     ZLBBusy = YES;
     ZLBSendPhrase(phrase, roomID, ^(BOOL ok) {
         ZLBBusy = NO;
