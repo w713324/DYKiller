@@ -1,5 +1,5 @@
 // DKPKBar.m — PK 进度条（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:00:00
+// 版本日期: 2026-12-28 18:10:00
 // 接口借鉴社区同类插件（MIT）的 PK 条模块：
 // 原生 IM 推送 method/字段号、官方 PK 条无障碍标签与红蓝轨道几何；本文件为独立重写。
 // 开关：DYKillerLivePKBar（默认关）。不依赖直播数据开关：自己 hook 原生 IM 分发取比分，
@@ -430,13 +430,16 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
     UIView *bar = self.nodes.bar;
     if (!bar) return;
     [UIView performWithoutAnimation:^{
-        self.frame = bar.bounds;
-        self.bounds = bar.bounds;
+        // 数值行放在 PK 条上方（条顶上方 2pt），不压在进度条上。
+        // overlay 挂在 host.view 上，由 tick 按 bar 当前位置逐帧对齐，避免 Lynx 容器裁剪。
+        CGFloat h = 16;
+        CGFloat w = bar.bounds.size.width;
+        CGRect r = self.superview ? [bar convertRect:bar.bounds toView:self.superview] : bar.frame;
+        self.frame = CGRectMake(r.origin.x, r.origin.y - h - 2, w, h);
+        self.bounds = CGRectMake(0, 0, w, h);
         self.mineLabel.text = ZPKGrouped(left);
         self.otherLabel.text = ZPKGrouped(right);
         self.gapLabel.text = ZPKGrouped(gap);
-        CGFloat h = bar.bounds.size.height;
-        CGFloat w = bar.bounds.size.width;
         CGFloat lw = MIN(ceil([self.mineLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width) + 8, w * 0.4);
         CGFloat rw = MIN(ceil([self.otherLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width) + 8, w * 0.4);
         self.mineLabel.frame = CGRectMake(2, 0, lw, h);
@@ -448,9 +451,19 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
 
 - (void)tick:(CADisplayLink *)link {
     UIView *bar = self.nodes.bar;
-    if (!bar.window || self.superview != bar || bar.hidden) {
+    if (!bar.window || !self.superview || bar.hidden) {
         self.gapLabel.hidden = YES;
         return;
+    }
+    // 逐帧跟随官方条位置，数值行始终在条上方 2pt
+    CGRect r = [bar convertRect:bar.bounds toView:self.superview];
+    CGFloat h0 = 16;
+    CGRect want = CGRectMake(r.origin.x, r.origin.y - h0 - 2, r.size.width, h0);
+    if (!CGRectEqualToRect(self.frame, want)) {
+        [UIView performWithoutAnimation:^{
+            self.frame = want;
+            self.bounds = CGRectMake(0, 0, want.size.width, h0);
+        }];
     }
     double x = ZPKSeamNow(self.nodes);
     if (!isfinite(x)) { self.gapLabel.hidden = YES; return; }
@@ -622,11 +635,11 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
         }
     }
     if (!scores) { if (self.overlay) [self clearDisplay]; return; }
-    if (self.overlay && self.overlay.superview != self.nodes.bar) [self clearDisplay];
+    if (self.overlay && self.overlay.superview != self.host.view) [self clearDisplay];
     if (!self.overlay) {
         DKPKOverlay *overlay = [[DKPKOverlay alloc] initWithFrame:self.nodes.bar.bounds];
         overlay.nodes = self.nodes;
-        [self.nodes.bar addSubview:overlay];
+        [self.host.view addSubview:overlay];
         self.overlay = overlay;
         self.link = [CADisplayLink displayLinkWithTarget:overlay selector:@selector(tick:)];
         [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
