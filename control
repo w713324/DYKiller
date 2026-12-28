@@ -1,10 +1,8 @@
 Package: com.hierarch.dykiller
 Name: DYKiller
-Version: 0.7.7.1
+Version: 0.7.7.2
 Architecture: iphoneos-arm
 Description: 抖音 UI 增强插件（无液态玻璃维护版，基于 0.7.7）
 Section: Tweaks
 Depends: firmware (>= 14.0), mobilesubstrate
-Maintainer: hierarch
-Author: hierarch
 Priority: optional
