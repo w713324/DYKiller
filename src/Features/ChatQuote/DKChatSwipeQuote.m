@@ -1,5 +1,5 @@
 // DKChatSwipeQuote.m — 私信消息左划引用回复（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:04:50
+// 版本日期: 2026-12-28 17:27:12
 //
 // 开关：DYKillerChatSwipeQuote（DKPrefBool 读取，默认关；设置项由集成方注册）。
 // 关时 pan 手势 shouldBegin / shouldReceiveTouch 直接返回 NO，消息列表
@@ -66,6 +66,29 @@
 // 松手过阈值（或快速左甩）触发原生引用，容器弹簧回弹。关键节点
 // 有节流诊断日志（挂载 / shouldBegin 拒绝原因 / Began / Ended /
 // 触发各级），开关关时不打。
+// 0.7.7.6 真机仍失效根因（2026-12-28，参考 DY778 MessageUI 与
+// DYYY 表情保存的 IM cell 定位，两家均无左划引用本身、借的是挂载
+// 与取消息的路子）：41.7 私信真 cell 是组件化的
+// AWEIMReusableCommonCell（renderWithHolder: / currentContext，
+// 无自有 layoutSubviews），与旧 AWEIMMessageBaseTableViewCell 是
+// 同级兄弟类、不是父子——此前只 hook 旧 cell 的
+// perform/config/init/layout，pan 从没挂到真 cell 上，前面修的
+// 签名/共存/阈值全在没被调用的代码里。DY778 的做法是 hook
+// AWEIMMessageListViewController 的 willDisplayCell 给任意 cell
+// 绑状态、cell 类名单里 AWEIMReusableCommonCell 排第一；取消息走
+// cell.currentContext（AWEIMMessageComponentContext）.message /
+// .messageViewModel，viewModel 再取 iesMessage / message /
+// componentContext.message，兜底 listViewModel
+// messageViewModelAtIndexPath:（DYYY 表情保存、DYK 自家
+// DKChatStickerSave 也是 currentContext.message）。本版照此改：
+// willDisplay 挂任意 cell 并记 controller，ReusableCommonCell
+// 另挂 renderWithHolder:/prepareForReuse/init 补挂载，消息按
+// 上述链解析，输入控制器优先从记录的 list VC 取。
+// 另修方向锁定的一次性误杀：shouldBegin 返回 NO 时 pan 对本次
+// 触摸直接 Failed 不重试，起手斜划即整次失效；改为 shouldBegin
+// 不判方向，Changed 里横向占优才锁定跟手、纵向占优自取消让
+// 表格滚动（同时识别，滚动不中断）。
+//
 // 纯本地：不联网、不上报、不采集 UDID。无液态玻璃 / iOS 26 API。
 
 #import <UIKit/UIKit.h>
@@ -237,26 +260,61 @@ static NSString *DKQOIdentifierString(id value) {
 
 #pragma mark - 消息与可引用判定
 
-// cell.message 优先，取不到退 viewModel.message；要求是 AWEIMMessage
-//（类未加载时放宽为任意非空对象，靠后续签名核对兜底）。
-static id DKQOMessageForCell(id cell, id *outViewModel) {
-    id viewModel = DKQOObjectGetter(cell, @"viewModel");
-    if (outViewModel) *outViewModel = viewModel;
-    id message = DKQOObjectGetter(cell, @"message");
-    if (!message && viewModel) message = DKQOObjectGetter(viewModel, @"message");
-    if (!message) return nil;
-    Class messageClass = NSClassFromString(@"AWEIMMessage");
-    if (messageClass && ![message isKindOfClass:messageClass]) {
-        id vmMessage = viewModel ? DKQOObjectGetter(viewModel, @"message") : nil;
-        if (vmMessage && [vmMessage isKindOfClass:messageClass]) return vmMessage;
-        // 类对不上但带可引用判定：不误杀，交给后续签名核对与原生判定。
-        BOOL flag = NO;
-        if (DKQOBoolGetter(message, @"canBeQuotedReply", &flag)) return message;
-        DKQOlogThrottled(@"message-class", @"cell.message 不是 AWEIMMessage 且无 canBeQuotedReply: %@",
-                         NSStringFromClass([message class]));
-        return nil;
+// 消息解析按 DY778 MessageUI / DYYY 的链：真 cell
+// AWEIMReusableCommonCell 没有 message/viewModel 属性，消息在
+// cell.currentContext（AWEIMMessageComponentContext）.message /
+// .messageViewModel 上；viewModel 再取 message /
+// componentContext.message / iesMessage；旧 cell 走
+// cell.message / cell.viewModel；全取不到时用记录的 list VC 的
+// listViewModel messageViewModelAtIndexPath: 兜底（DY778 同款）。
+// 候选里优先 AWEIMMessage（引用入口的期望类型），其次带
+// canBeQuotedReply 的，iesMessage 可能是 IES 侧消息类、排最后。
+static id DKQOMessageForCell(id cell, id controller, id *outViewModel) {
+    id context = DKQOObjectGetter(cell, @"currentContext");
+    id viewModel = DKQOObjectGetter(context, @"messageViewModel");
+    if (!viewModel) viewModel = DKQOObjectGetter(cell, @"viewModel");
+    if (!viewModel) viewModel = DKQOObjectGetter(cell, @"messageViewModel");
+    if (!viewModel && controller) {
+        id table = DKQOObjectGetter(controller, @"tableView");
+        id listViewModel = DKQOObjectGetter(controller, @"listViewModel");
+        SEL atPath = NSSelectorFromString(@"messageViewModelAtIndexPath:");
+        if ([table isKindOfClass:UITableView.class] &&
+            DKQOSelectorMatches(listViewModel, atPath, "@@:@")) {
+            NSIndexPath *path = [(UITableView *)table indexPathForCell:cell];
+            if (path) {
+                @try {
+                    viewModel = ((id (*)(id, SEL, id))objc_msgSend)(listViewModel, atPath, path);
+                } @catch (__unused NSException *exception) {
+                }
+            }
+        }
     }
-    return message;
+    if (outViewModel) *outViewModel = viewModel;
+    id candidates[] = {
+        DKQOObjectGetter(context, @"message"),
+        DKQOObjectGetter(viewModel, @"message"),
+        DKQOObjectGetter(DKQOObjectGetter(viewModel, @"componentContext"), @"message"),
+        DKQOObjectGetter(cell, @"message"),
+        DKQOObjectGetter(viewModel, @"iesMessage"),
+    };
+    Class messageClass = NSClassFromString(@"AWEIMMessage");
+    id fallback = nil;
+    for (NSUInteger i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        id candidate = candidates[i];
+        if (!candidate) continue;
+        if (messageClass && [candidate isKindOfClass:messageClass]) return candidate;
+        BOOL flag = NO;
+        if (!fallback && DKQOBoolGetter(candidate, @"canBeQuotedReply", &flag)) fallback = candidate;
+        if (!fallback) fallback = candidate;
+    }
+    if (fallback) {
+        DKQOlogThrottled(@"message-class",
+            @"message 候选非 AWEIMMessage，用 %@（cell=%@ context=%@ viewModel=%@）",
+            NSStringFromClass([fallback class]), NSStringFromClass([cell class]),
+            context ? NSStringFromClass([context class]) : @"(无)",
+            viewModel ? NSStringFromClass([viewModel class]) : @"(无)");
+    }
+    return fallback;
 }
 
 // 可引用判定只认 canBeQuotedReply 明确为 NO 时才拦（原生 config 入口
@@ -337,7 +395,12 @@ static id DKQOInputVCFromController(UIViewController *controller, NSUInteger dep
 
 // 沿响应链找聊天页输入控制器；cell.delegate（消息列表控制器）也作
 // 一条定位路径。找不到只记日志，触发时再找一次。
-static id DKQOFindInputVC(UIView *view) {
+static id DKQOFindInputVC(UIView *view, id recordedController) {
+    // willDisplay 时记录的 list VC 最可靠（DY778 同款绑定），先从它找。
+    if ([recordedController isKindOfClass:UIViewController.class]) {
+        id found = DKQOInputVCFromController((UIViewController *)recordedController, 0);
+        if (found) return found;
+    }
     id delegate = DKQOObjectGetter(view, @"delegate");
     if ([delegate isKindOfClass:UIViewController.class]) {
         id found = DKQOInputVCFromController((UIViewController *)delegate, 0);
@@ -402,10 +465,10 @@ static NSString *DKQOMessageIDString(id message) {
     return nil;
 }
 
-static void DKQOTriggerQuote(id cell, id message, id viewModel) {
+static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
     if (!DKQOEnabled() || !message) return;
     DKQOLogNativeSwipeRecent(viewModel);
-    id inputVC = DKQOFindInputVC(cell);
+    id inputVC = DKQOFindInputVC(cell, controller);
     if (!inputVC) {
         DKQOlog(@"左划引用未触发：未找到输入控制器（cell=%@）", NSStringFromClass([cell class]));
         return;
@@ -505,6 +568,8 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
 @property (nonatomic) BOOL crossedThreshold;
 @property (nonatomic, weak) UITableView *lockedTableView;
 @property (nonatomic) BOOL tableWasScrollEnabled;
+@property (nonatomic, weak) UIViewController *controller; // willDisplay 记录的 list VC
+@property (nonatomic) BOOL horizontalLocked;              // Changed 里确认横向左划后才跟手/触发
 - (void)handlePan:(UIPanGestureRecognizer *)pan;
 - (void)resetVisualsAnimated:(BOOL)animated;
 @end
@@ -569,6 +634,7 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
     self.appliedOffset = 0;
     self.crossedThreshold = NO;
     self.nativeConflict = NO;
+    self.horizontalLocked = NO;
     if (!animated) {
         if (restore) movingView.transform = original;
         badge.alpha = 0;
@@ -620,29 +686,22 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             break;
         }
     }
-    // 方向锁定：左向且横向占优才接管，纵向滚动不抢。阈值已放宽
-    //（旧版 velocity<-30 且 1.4 倍占优，慢速斜划很容易被拒且无声）。
+    // 方向不在 shouldBegin 判：返回 NO 时 pan 对本次触摸直接
+    // Failed 不重试，起手斜划就整次失效。方向锁定挪到 Changed：
+    // 横向占优才跟手，纵向占优自取消（同时识别，滚动不中断）。
     UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
     CGPoint velocity = [pan velocityInView:self.cell];
     CGPoint translation = [pan translationInView:self.cell];
-    BOOL velocityOK = velocity.x < -20 && fabs(velocity.x) > fabs(velocity.y) * 1.15;
-    BOOL translationOK = translation.x < -4 && fabs(translation.x) > fabs(translation.y) * 1.15;
-    if (!velocityOK && !translationOK) {
-        DKQOlogThrottled(@"should-begin",
-            @"shouldBegin 拒绝: 方向不符 velocity=(%.0f,%.0f) translation=(%.0f,%.0f)",
-            velocity.x, velocity.y, translation.x, translation.y);
-        return NO;
-    }
 
     id viewModel = nil;
-    id message = DKQOMessageForCell(self.cell, &viewModel);
+    id message = DKQOMessageForCell(self.cell, self.controller, &viewModel);
     if (!DKQOIsQuotable(self.cell, message)) {
         DKQOlogThrottled(@"should-begin", @"shouldBegin 拒绝: canBeQuotedReply 明确为 NO 或取不到 message");
         return NO;
     }
     // 输入控制器找不到不拦手势：先让气泡跟手，松手触发时再找并记日志，
     // 免得定位失败时连手势都像没装一样。
-    if (!DKQOFindInputVC(self.cell)) {
+    if (!DKQOFindInputVC(self.cell, self.controller)) {
         DKQOlogThrottled(@"should-begin", @"shouldBegin 放行但暂未找到输入控制器，触发时再找");
     }
     self.gestureMessage = message;
@@ -654,8 +713,8 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
 }
 
 // 与表格滚动 pan / 原生 pan / 长按同时识别：旧版恒 NO 时谁先 Began
-// 谁赢，左划常被 UIScrollView 的 pan 吞掉导致不跟手。方向由
-// shouldBegin 锁定，Began 后临时关表格滚动防纵向漂移。
+// 谁赢，左划常被 UIScrollView 的 pan 吞掉导致不跟手。方向在
+// Changed 里锁定，锁定后临时关表格滚动防纵向漂移。
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     return [otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class] ||
@@ -681,10 +740,17 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
         case UIGestureRecognizerStateBegan: {
             if (!self.gestureMessage) {
                 id viewModel = nil;
-                self.gestureMessage = DKQOMessageForCell(cell, &viewModel);
+                self.gestureMessage = DKQOMessageForCell(cell, self.controller, &viewModel);
                 self.gestureViewModel = viewModel;
             }
+            self.horizontalLocked = NO;
+            // 旧 cell 移 containerView；组件化 cell 移
+            // contentTargetView（DY778 取可见内容同款）；都没有移
+            // contentView。
             UIView *movingView = DKQOObjectGetter(cell, @"containerView");
+            if (![movingView isKindOfClass:UIView.class]) {
+                movingView = DKQOObjectGetter(cell, @"contentTargetView");
+            }
             if (![movingView isKindOfClass:UIView.class]) movingView = cell.contentView;
             self.movingView = movingView;
             self.originalTransform = movingView.transform;
@@ -694,15 +760,8 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             // 仍按位移触发（旧版直接放弃，误判就整次无声失效）。
             self.nativeConflict = fabs(movingView.transform.tx) > 4;
             if (!self.nativeConflict) [self ensureBadgeBelow:movingView];
-            // 方向已锁定为横向：临时关表格滚动，防同时识别时纵向漂移。
-            for (UIView *view = cell.superview; view; view = view.superview) {
-                if ([view isKindOfClass:UITableView.class]) {
-                    self.lockedTableView = (UITableView *)view;
-                    self.tableWasScrollEnabled = self.lockedTableView.scrollEnabled;
-                    self.lockedTableView.scrollEnabled = NO;
-                    break;
-                }
-            }
+            // 表格滚动等 Changed 确认横向锁定后再关，纵向滚动
+            // 起手时不打扰原生滚动。
             DKQOlogThrottled(@"pan-began",
                 @"pan Began: message=%@ movingView=%@ transform.tx=%.1f nativeConflict=%d",
                 NSStringFromClass([self.gestureMessage class]),
@@ -710,8 +769,38 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             break;
         }
         case UIGestureRecognizerStateChanged: {
-            if (self.nativeConflict || !self.movingView) break;
-            CGFloat tx = [pan translationInView:cell].x;
+            if (!self.movingView) break;
+            CGPoint translation = [pan translationInView:cell];
+            if (!self.horizontalLocked) {
+                if (translation.x <= -8 && fabs(translation.x) > fabs(translation.y) * 1.2) {
+                    self.horizontalLocked = YES;
+                    // 横向已锁定：临时关表格滚动，防纵向漂移。
+                    for (UIView *view = cell.superview; view; view = view.superview) {
+                        if ([view isKindOfClass:UITableView.class]) {
+                            self.lockedTableView = (UITableView *)view;
+                            self.tableWasScrollEnabled = self.lockedTableView.scrollEnabled;
+                            self.lockedTableView.scrollEnabled = NO;
+                            break;
+                        }
+                    }
+                    DKQOlogThrottled(@"pan-locked", @"pan 横向锁定: tx=%.0f ty=%.0f cell=%@",
+                                     translation.x, translation.y, NSStringFromClass([cell class]));
+                } else if ((fabs(translation.y) > 12 && fabs(translation.y) >= fabs(translation.x)) ||
+                           translation.x > 12) {
+                    // 纵向滚动 / 右划（返回手势地盘）：自取消本次
+                    // 识别，同时识别下表格滚动不受影响。
+                    pan.enabled = NO;
+                    pan.enabled = YES;
+                    [self resetVisualsAnimated:NO];
+                    self.gestureMessage = nil;
+                    self.gestureViewModel = nil;
+                    break;
+                } else {
+                    break; // 位移还小，继续观察方向
+                }
+            }
+            if (self.nativeConflict) break;
+            CGFloat tx = translation.x;
             CGFloat offset;
             if (tx >= 0) {
                 offset = 0; // 只左划，右拖不动
@@ -748,7 +837,9 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             CGFloat tx = [pan translationInView:cell].x;
             CGFloat vx = [pan velocityInView:cell].x;
             CGFloat applied = self.appliedOffset;
+            CGFloat ty = [pan translationInView:cell].y;
             BOOL shouldTrigger = DKQOEnabled() &&
+                (self.horizontalLocked || (tx <= -DKQOTriggerOffset && fabs(tx) > fabs(ty))) &&
                 (applied <= -DKQOTriggerOffset || tx <= -DKQOTriggerOffset ||
                  (tx <= -32 && vx < -500));
             id message = self.gestureMessage;
@@ -760,7 +851,7 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             self.gestureMessage = nil;
             self.gestureViewModel = nil;
             if (shouldTrigger && message && DKQOIsQuotable(cell, message)) {
-                DKQOTriggerQuote(cell, message, viewModel);
+                DKQOTriggerQuote(cell, message, viewModel, self.controller);
             }
             break;
         }
@@ -796,8 +887,8 @@ static DKQOSwipeState *DKQOStateForCell(UITableViewCell *cell, BOOL create) {
 
 // isConfig=YES 时是 cell 绑定新消息（perform/config），清视觉残留；
 // init/layoutSubviews 只是补挂载，已挂过直接返回（layout 高频调用）。
-static void DKQOAttachToCell(id cellObject, BOOL isConfig) {
-    if (![cellObject isKindOfClass:UITableViewCell.class]) return;
+static DKQOSwipeState *DKQOAttachToCell(id cellObject, BOOL isConfig) {
+    if (![cellObject isKindOfClass:UITableViewCell.class]) return nil;
     UITableViewCell *cell = cellObject;
     DKQOSwipeState *state = DKQOStateForCell(cell, YES);
     if (state.pan) {
@@ -807,7 +898,7 @@ static void DKQOAttachToCell(id cellObject, BOOL isConfig) {
             state.gestureMessage = nil;
             state.gestureViewModel = nil;
         }
-        return;
+        return state;
     }
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:state
                                                                           action:@selector(handlePan:)];
@@ -822,6 +913,7 @@ static void DKQOAttachToCell(id cellObject, BOOL isConfig) {
         DKQOlogThrottled(@"attach", @"左划引用 pan 已挂到 cell（%@）",
                          NSStringFromClass([cell class]));
     }
+    return state;
 }
 
 #pragma mark - Hooks
@@ -830,6 +922,10 @@ static void (*DKQOOrigPerformCell)(id, SEL, id);
 static void (*DKQOOrigConfigMessage)(id, SEL, id);
 static id (*DKQOOrigInitWithStyle)(id, SEL, NSInteger, id);
 static void (*DKQOOrigLayoutSubviews)(id, SEL);
+static void (*DKQOOrigWillDisplayCell)(id, SEL, id, id, id);
+static void (*DKQOOrigRenderWithHolder)(id, SEL, id);
+static void (*DKQOOrigCommonPrepareForReuse)(id, SEL);
+static id (*DKQOOrigCommonInitWithStyle)(id, SEL, NSInteger, id);
 static void (*DKQOOrigLeftSwipeBegin)(id, SEL);
 static void (*DKQOOrigLeftSwipeEnd)(id, SEL);
 static void (*DKQOOrigGiphyLeftSwipeBegin)(id, SEL);
@@ -858,6 +954,39 @@ static void DKQOLayoutSubviewsHook(id cell, SEL selector) {
     DKQOAttachToCell(cell, NO);
 }
 
+// DY778 同款绑定口：list VC willDisplay 给任意 cell 挂 pan 并记
+// controller——真 cell 是 AWEIMReusableCommonCell，只 hook 旧
+// base cell 永远挂不上（0.7.7.6 失效根因）。
+static void DKQOWillDisplayCellHook(id controller, SEL selector, id table, id cell, id path) {
+    DKQOOrigWillDisplayCell(controller, selector, table, cell, path);
+    DKQOSwipeState *state = DKQOAttachToCell(cell, YES);
+    if (state && [controller isKindOfClass:UIViewController.class]) {
+        state.controller = (UIViewController *)controller;
+    }
+}
+
+static void DKQORenderWithHolderHook(id cell, SEL selector, id holder) {
+    DKQOOrigRenderWithHolder(cell, selector, holder);
+    DKQOAttachToCell(cell, YES);
+}
+
+static void DKQOCommonPrepareForReuseHook(id cell, SEL selector) {
+    DKQOSwipeState *state = DKQOStateForCell(cell, NO);
+    if (state) {
+        [state resetVisualsAnimated:NO];
+        state.gestureMessage = nil;
+        state.gestureViewModel = nil;
+        state.controller = nil;
+    }
+    DKQOOrigCommonPrepareForReuse(cell, selector);
+}
+
+static id DKQOCommonInitWithStyleHook(id cell, SEL selector, NSInteger style, id reuseIdentifier) {
+    id result = DKQOOrigCommonInitWithStyle(cell, selector, style, reuseIdentifier);
+    DKQOAttachToCell(result ?: cell, NO);
+    return result;
+}
+
 // 只记录原生左划时刻供诊断日志，不改变原生行为、不拦截触发。
 static void DKQOMarkNativeSwipe(id viewModel) {
     if (viewModel) {
@@ -883,14 +1012,25 @@ static void DKQOGiphyLeftSwipeEndHook(id viewModel, SEL selector) {
 #pragma mark - 安装
 
 static void DKQOInstall(void) {
+    // 各口独立安装、互不连坐：willDisplay 是主挂载口（任意
+    // cell），ReusableCommonCell 是 41.7 真 cell，旧 base cell
+    // 保留兼容。任一类未加载等补装回调重试（幂等）。
+    BOOL willDisplayOK = DKQOHook(NSClassFromString(@"AWEIMMessageListViewController"),
+        NSSelectorFromString(@"tableView:willDisplayCell:forRowAtIndexPath:"),
+        (IMP)DKQOWillDisplayCellHook, (IMP *)&DKQOOrigWillDisplayCell, "v@:@@@");
+    Class commonCellClass = NSClassFromString(@"AWEIMReusableCommonCell");
+    BOOL commonOK = DKQOHook(commonCellClass, NSSelectorFromString(@"renderWithHolder:"),
+                   (IMP)DKQORenderWithHolderHook, (IMP *)&DKQOOrigRenderWithHolder, "v@:@");
+    DKQOHook(commonCellClass, NSSelectorFromString(@"prepareForReuse"),
+             (IMP)DKQOCommonPrepareForReuseHook, (IMP *)&DKQOOrigCommonPrepareForReuse, "v@:");
+    DKQOHook(commonCellClass, NSSelectorFromString(@"initWithStyle:reuseIdentifier:"),
+             (IMP)DKQOCommonInitWithStyleHook, (IMP *)&DKQOOrigCommonInitWithStyle, "@@:q@");
     Class cellClass = NSClassFromString(@"AWEIMMessageBaseTableViewCell");
-    if (!cellClass) return; // 类未加载，等补装回调
-    BOOL ok = YES;
-    ok &= DKQOHook(cellClass, NSSelectorFromString(@"performCellWithViewModel:"),
+    BOOL baseOK = YES;
+    baseOK &= DKQOHook(cellClass, NSSelectorFromString(@"performCellWithViewModel:"),
                    (IMP)DKQOPerformCellHook, (IMP *)&DKQOOrigPerformCell, "v@:@");
-    ok &= DKQOHook(cellClass, NSSelectorFromString(@"configWithMessage:"),
+    baseOK &= DKQOHook(cellClass, NSSelectorFromString(@"configWithMessage:"),
                    (IMP)DKQOConfigMessageHook, (IMP *)&DKQOOrigConfigMessage, "v@:@");
-    // 补挂载口装不上不算模块失败（perform/config 仍在）。
     DKQOHook(cellClass, NSSelectorFromString(@"initWithStyle:reuseIdentifier:"),
              (IMP)DKQOInitWithStyleHook, (IMP *)&DKQOOrigInitWithStyle, "@@:q@");
     DKQOHook(cellClass, NSSelectorFromString(@"layoutSubviews"),
@@ -906,8 +1046,9 @@ static void DKQOInstall(void) {
              (IMP)DKQOGiphyLeftSwipeBeginHook, (IMP *)&DKQOOrigGiphyLeftSwipeBegin, "v@:");
     DKQOHook(giphyClass, NSSelectorFromString(@"leftSwipeReplyEnd"),
              (IMP)DKQOGiphyLeftSwipeEndHook, (IMP *)&DKQOOrigGiphyLeftSwipeEnd, "v@:");
-    DKQOlogThrottled(@"install", @"左划引用 hook 安装%@（开关=%d）",
-                     ok ? @"完成" : @"部分跳过（见上）", DKQOEnabled());
+    DKQOlogThrottled(@"install",
+        @"左划引用 hook 安装: willDisplay=%d ReusableCommonCell=%d 旧baseCell=%d（开关=%d）",
+        willDisplayOK, commonOK, baseOK, DKQOEnabled());
 }
 
 // 目标类可能在 constructor 时还没加载：延时补装几次 + 新 bundle 加载
