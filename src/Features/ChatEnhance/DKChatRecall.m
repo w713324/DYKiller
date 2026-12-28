@@ -1,5 +1,5 @@
 // DKChatRecall.m — 消息防撤回（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:04:55
+// 版本日期: 2026-12-28 19:20:00
 //
 // 做法：对方消息的 content 原文在写入/渲染路径上顺手快照（内存 + 落盘），
 // 撤回后把原文还回去并让展示层按正常消息渲染。只快照对方消息，自己发的
@@ -49,6 +49,13 @@
 //       （serverMessageID / identifier 各一份别名），上限 3000 条，
 //       超限按时间裁到 2500。只存 JSON 安全的 content 副本；媒体本体
 //       不下载，恢复靠 content 里的原始 URL 字段由抖音自己渲染。
+// 2026-12-28 二次真机无效补强（对照 DY778 + 41.7 类表）：
+// syncedExtInternal 与 syncedExt 同为撤回标记载体，展示/转换可能读
+// internal 版，旧版只过滤 syncedExt 会漏；updateSyncedExt: 是增量写
+// 标记的入口；列表层 AWEIMMessageListDataComponent recallMessage:toMessage:
+// 是实时撤回替换展示的入口。三处一并 hook：internal 读过滤、增量写前
+// 快照、列表替换前后观察并排展示恢复。
+//
 // 纯本地：不联网、不上报、不伪造服务端状态（syncedExt 只过滤本地读到的
 // 副本，底层字典与服务端状态不动）。
 
@@ -361,6 +368,10 @@ static void (*DKCEorigSetRecalled)(id, SEL, BOOL);
 static void (*DKCEorigSetRecalledContent)(id, SEL, id);
 static id (*DKCEorigSyncedExt)(id, SEL);
 static void (*DKCEorigSetSyncedExt)(id, SEL, id);
+static id (*DKCEorigSyncedExtInternal)(id, SEL);
+static void (*DKCEorigSetSyncedExtInternal)(id, SEL, id);
+static void (*DKCEorigUpdateSyncedExt)(id, SEL, id);
+static void (*DKCEorigListRecall)(id, SEL, id, id);
 static void (*DKCEorigApply)(id, SEL, id);
 static void (*DKCEorigApplyV2)(id, SEL, id);
 static BOOL (*DKCEorigImMessageRecalled)(id, SEL, id);
@@ -475,6 +486,34 @@ static void DKCEsetSyncedExtHook(id message, SEL selector, id ext) {
         DKCEmarkRecalled(message);
     }
     DKCEorigSetSyncedExt(message, selector, ext);
+}
+
+// syncedExtInternal 同口径：读过滤撤回标记、写标记前快照原文。
+static id DKCEsyncedExtInternalHook(id message, SEL selector) {
+    id original = DKCEorigSyncedExtInternal(message, selector);
+    if (!DKCErecallEnabled() || !DKCEextIsRecalled(original)) return original;
+    DKCEmarkRecalled(message);
+    if (!DKCErecoverableContent(message)) return original;
+    NSMutableDictionary *filtered = [original mutableCopy];
+    [filtered removeObjectForKey:@"s:is_recalled"];
+    [filtered removeObjectForKey:@"s:recall_uid"];
+    [filtered removeObjectForKey:@"s:recall_role"];
+    return filtered;
+}
+static void DKCEsetSyncedExtInternalHook(id message, SEL selector, id ext) {
+    if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
+        DKCEsnapshot(message, DKCErawContent(message));
+        DKCEmarkRecalled(message);
+    }
+    DKCEorigSetSyncedExtInternal(message, selector, ext);
+}
+static void DKCEupdateSyncedExtHook(id message, SEL selector, id ext) {
+    if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
+        DKCEsnapshot(message, DKCErawContent(message));
+        DKCEmarkRecalled(message);
+    }
+    DKCEorigUpdateSyncedExt(message, selector, ext);
+    if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) DKCEobserve(message);
 }
 
 static void DKCEapplyHook(id message, SEL selector, id model) {
@@ -631,6 +670,25 @@ static void DKCEvmSetMessageHook(id viewModel, SEL selector, id message) {
     DKCEobserveViewModel(viewModel); // 撤回时展示模型被换成 AWEIMRecallMessage 也走这里
 }
 
+// 列表层实时撤回入口：替换前后观察相关消息/VM，展示已变撤回模型时排恢复。
+// 参数形态不预设：TIMXO 消息直接观察，带 iesMessage 的当 VM 观察。
+static void DKCEobserveAny(id obj) {
+    if (!obj || !DKCErecallEnabled()) return;
+    Class messageClass = NSClassFromString(@"TIMXOMessage");
+    if (messageClass && [obj isKindOfClass:messageClass]) { DKCEobserve(obj); return; }
+    if (DKCERead(obj, @"iesMessage")) DKCEobserveViewModel(obj);
+}
+static void DKCElistRecallHook(id self_, SEL selector, id from, id to) {
+    if (DKCErecallEnabled()) { DKCEobserveAny(from); DKCEobserveAny(to); }
+    DKCEorigListRecall(self_, selector, from, to);
+    if (!DKCErecallEnabled()) return;
+    DKCEobserveAny(from); DKCEobserveAny(to);
+    __weak id weakFrom = from; __weak id weakTo = to;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DKCEobserveAny(weakFrom); DKCEobserveAny(weakTo);
+    });
+}
+
 #pragma mark - 安装
 
 static void DKCEinstallRecall(void) {
@@ -646,6 +704,15 @@ static void DKCEinstallRecall(void) {
     ok &= DKCEHook(message, @selector(syncedExt), (IMP)DKCEsyncedExtHook, (IMP *)&DKCEorigSyncedExt, "@@:");
     ok &= DKCEHook(message, NSSelectorFromString(@"setSyncedExt:"),
                    (IMP)DKCEsetSyncedExtHook, (IMP *)&DKCEorigSetSyncedExt, "v@:@");
+    DKCEHook(message, NSSelectorFromString(@"syncedExtInternal"),
+             (IMP)DKCEsyncedExtInternalHook, (IMP *)&DKCEorigSyncedExtInternal, "@@:");
+    DKCEHook(message, NSSelectorFromString(@"setSyncedExtInternal:"),
+             (IMP)DKCEsetSyncedExtInternalHook, (IMP *)&DKCEorigSetSyncedExtInternal, "v@:@");
+    DKCEHook(message, NSSelectorFromString(@"updateSyncedExt:"),
+             (IMP)DKCEupdateSyncedExtHook, (IMP *)&DKCEorigUpdateSyncedExt, "v@:@");
+    DKCEHook(NSClassFromString(@"AWEIMMessageListDataComponent"),
+             NSSelectorFromString(@"recallMessage:toMessage:"),
+             (IMP)DKCElistRecallHook, (IMP *)&DKCEorigListRecall, "v@:@@");
     ok &= DKCEHook(message, NSSelectorFromString(@"applyAttributesFromModel:"),
                    (IMP)DKCEapplyHook, (IMP *)&DKCEorigApply, "v@:@");
     ok &= DKCEHook(message, NSSelectorFromString(@"applyAttributesFromModelV2:"),
