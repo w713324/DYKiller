@@ -1,5 +1,5 @@
 // DKChatSwipeQuote.m — 私信消息左划引用回复（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:27:12
+// 版本日期: 2026-12-28 17:52:00
 //
 // 开关：DYKillerChatSwipeQuote（DKPrefBool 读取，默认关；设置项由集成方注册）。
 // 关时 pan 手势 shouldBegin / shouldReceiveTouch 直接返回 NO，消息列表
@@ -88,6 +88,22 @@
 // 触摸直接 Failed 不重试，起手斜划即整次失效；改为 shouldBegin
 // 不判方向，Changed 里横向占优才锁定跟手、纵向占优自取消让
 // 表格滚动（同时识别，滚动不中断）。
+//
+// 0.7.7.8 真机反馈「左划引用会进入对方主页」根因与修复：pan 原为
+// cancelsTouchesInView=NO，触摸从不取消；气泡跟手左移后手指相对
+// 头像/气泡的位置几乎不变，松手时头像的 touchUpInside / tap 照常
+// 触发进主页（同时识别对 tap 返回 NO 也挡不住：对方 delegate 返回
+// YES 时 UIKit 仍允许同时识别，且 UIControl 根本不走手势仲裁）。
+// 修复三层：① cancelsTouchesInView=YES（挂载时就定死，不能等
+// Changed 再动态改——UIKit 在 pan Began 时按此值发 touchesCancelled，
+// 之后改不回本次触摸；DY778 的拖动 pan 同样用 YES）：pan 一 Began
+// 就取消子视图触摸，头像点击/进主页不再触发；普通点击 pan 不
+// Began、delaysTouchesBegan/Ended=NO，点击与长按时序不变；纵向
+// 滚动时取消触摸与 UIScrollView 原生行为一致。② 横向锁定瞬间
+// 主动 fail 掉 cell 子树里仍 Possible 的 tap 手势（防对方 delegate
+// 要求同时识别时 tap 在松手补触发）。③ 锁定瞬间若已有长按手势
+// Began/Changed（菜单已出），放弃本次引用并自取消 pan，长按菜单
+// 不受影响。
 //
 // 纯本地：不联网、不上报、不采集 UDID。无液态玻璃 / iOS 26 API。
 
@@ -714,7 +730,9 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
 
 // 与表格滚动 pan / 原生 pan / 长按同时识别：旧版恒 NO 时谁先 Began
 // 谁赢，左划常被 UIScrollView 的 pan 吞掉导致不跟手。方向在
-// Changed 里锁定，锁定后临时关表格滚动防纵向漂移。
+// Changed 里锁定，锁定后临时关表格滚动防纵向漂移。tap 明确返回
+// NO（不与点击同时识别）；但对方 delegate 返回 YES 时 UIKit 仍可
+// 同时识别，故锁定瞬间另行主动 fail tap（见 handlePan Changed）。
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     return [otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class] ||
@@ -728,6 +746,57 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return NO;
+}
+
+// 横向锁定瞬间吞掉本次触摸的点击类手势：cell 子树里仍 Possible 的
+// tap 直接 fail（enabled 拨动只取消本次识别，之后自动恢复可用），
+// 防头像 tap 在松手时补触发进主页。UIControl 的 touchUpInside 由
+// cancelsTouchesInView=YES 在 pan Began 时取消，不靠这里。
+- (void)cancelPendingTapGestures {
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:self.cell];
+    NSUInteger budget = 2000;
+    while (stack.count && budget-- > 0) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            if ([gesture isKindOfClass:UITapGestureRecognizer.class] &&
+                gesture.state == UIGestureRecognizerStatePossible) {
+                gesture.enabled = NO;
+                gesture.enabled = YES;
+            }
+        }
+        [stack addObjectsFromArray:view.subviews];
+    }
+}
+
+// 是否已有长按手势在进行（菜单已弹出）：有则本次左划放弃，不抢菜单。
+- (BOOL)hasActiveLongPress {
+    // 长按菜单的手势可能挂在 cell 子树，也可能挂在表格等祖先上，一并查。
+    for (UIView *view = self.cell.superview; view; view = view.superview) {
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            if ([gesture isKindOfClass:UILongPressGestureRecognizer.class] &&
+                (gesture.state == UIGestureRecognizerStateBegan ||
+                 gesture.state == UIGestureRecognizerStateChanged)) {
+                return YES;
+            }
+        }
+        if ([view isKindOfClass:UITableView.class]) break;
+    }
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:self.cell];
+    NSUInteger budget = 2000;
+    while (stack.count && budget-- > 0) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            if ([gesture isKindOfClass:UILongPressGestureRecognizer.class] &&
+                (gesture.state == UIGestureRecognizerStateBegan ||
+                 gesture.state == UIGestureRecognizerStateChanged)) {
+                return YES;
+            }
+        }
+        [stack addObjectsFromArray:view.subviews];
+    }
     return NO;
 }
 
@@ -773,7 +842,17 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
             CGPoint translation = [pan translationInView:cell];
             if (!self.horizontalLocked) {
                 if (translation.x <= -8 && fabs(translation.x) > fabs(translation.y) * 1.2) {
+                    if ([self hasActiveLongPress]) {
+                        // 长按菜单已出：放弃本次引用，自取消 pan。
+                        pan.enabled = NO;
+                        pan.enabled = YES;
+                        [self resetVisualsAnimated:NO];
+                        self.gestureMessage = nil;
+                        self.gestureViewModel = nil;
+                        break;
+                    }
                     self.horizontalLocked = YES;
+                    [self cancelPendingTapGestures];
                     // 横向已锁定：临时关表格滚动，防纵向漂移。
                     for (UIView *view = cell.superview; view; view = view.superview) {
                         if ([view isKindOfClass:UITableView.class]) {
@@ -904,8 +983,8 @@ static DKQOSwipeState *DKQOAttachToCell(id cellObject, BOOL isConfig) {
                                                                           action:@selector(handlePan:)];
     pan.delegate = state;
     pan.maximumNumberOfTouches = 1;
-    pan.cancelsTouchesInView = NO;     // 不取消子视图触摸，长按/点击靠移动自然失效
-    pan.delaysTouchesBegan = NO;       // 不延迟点击/长按
+    pan.cancelsTouchesInView = YES;    // pan Began 即取消子视图触摸：左划松手不触发头像点击/进主页（0.7.7.8，见文件头；必须挂载时定死，Changed 再改来不及）
+    pan.delaysTouchesBegan = NO;       // 不延迟点击/长按（普通点击 pan 不 Began，不受影响）
     pan.delaysTouchesEnded = NO;
     [cell addGestureRecognizer:pan];
     state.pan = pan;
