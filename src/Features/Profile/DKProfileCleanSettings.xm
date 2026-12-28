@@ -135,17 +135,44 @@ static void DKProfileTabsOpen(UIViewController *presenter) {
             ^(__unused AWESettingItemModel *row, UIViewController *presenter) {
                 DKProfileTabsOpen(presenter);
             });
-        DKSettingsWithValues(item, DKCatalogValues(DKProfileTabCatalog()),
+        // 分页移除是开关 BOOL 存值（前缀族 + 旧五项），单独按 BOOL 声明落盘值：
+        // idSetWithPrefix + boolWithKey。不能借三档目录的 DKCatalogValues
+        // （integerMap/integer 声明与 BOOL 存值对不上，备份会丢）；评论/播放
+        // 三档目录仍走 DKCatalogValues，不受影响。改名仍走 stringMap，
+        // maxWidth 与 DKCatalogSettings 的重命名页一致（24）。
+        DKCatalog *tabCatalog = DKProfileTabCatalog();
+        NSMutableArray<DKSettingsValue *> *tabValues = [NSMutableArray arrayWithObjects:
+            [DKSettingsValue idSetWithPrefix:tabCatalog.modePrefix],
+            [DKSettingsValue stringMapWithPrefix:tabCatalog.namePrefix maxWidth:24], nil];
+        for (NSString *legacyKey in tabCatalog.legacyKeys) {
+            [tabValues addObject:[DKSettingsValue boolWithKey:legacyKey]];
+        }
+        DKSettingsWithValues(item, tabValues,
             ^NSString *(NSArray *stored, BOOL brief) {
-                // 存值依次为：新分页开关前缀族、改名前缀族、旧五项开关。
+                // 存值依次为：新分页已移除 ID 数组（idSet）、改名前缀族、旧五项开关。
                 DKCatalog *catalog = DKProfileTabCatalog();
                 NSMutableArray<NSString *> *removed = [NSMutableArray array];
-                NSDictionary *modes = stored.count && [stored[0] isKindOfClass:NSDictionary.class]
-                    ? stored[0] : @{};
-                for (NSString *identifier in modes) {
-                    if ([modes[identifier] boolValue]) {
-                        [removed addObject:[catalog titleForIdentifier:identifier legacy:nil]
-                            ?: identifier];
+                NSMutableSet<NSString *> *shown = [NSMutableSet set];
+                void (^addRemoved)(NSString *) = ^(NSString *title) {
+                    if (title.length && ![shown containsObject:title]) {
+                        [shown addObject:title];
+                        [removed addObject:title];
+                    }
+                };
+                id modes = stored.count ? stored[0] : nil;
+                if ([modes isKindOfClass:NSArray.class]) {
+                    for (id identifier in (NSArray *)modes) {
+                        if (![identifier isKindOfClass:NSString.class]) continue;
+                        addRemoved([catalog titleForIdentifier:identifier legacy:nil]
+                                   ?: identifier);
+                    }
+                } else if ([modes isKindOfClass:NSDictionary.class]) {
+                    // 旧备份的 integerMap 形态兼容：值为真才算移除。
+                    for (NSString *identifier in (NSDictionary *)modes) {
+                        if ([modes[identifier] boolValue]) {
+                            addRemoved([catalog titleForIdentifier:identifier legacy:nil]
+                                       ?: identifier);
+                        }
                     }
                 }
                 [catalog.legacyKeys enumerateObjectsUsingBlock:^(NSString *key, NSUInteger index,
@@ -153,7 +180,7 @@ static void DKProfileTabsOpen(UIViewController *presenter) {
                     NSUInteger at = index + 2;
                     if (at < stored.count && [stored[at] isKindOfClass:NSNumber.class]
                         && [stored[at] boolValue]) {
-                        [removed addObject:[catalog legacyTitleForKey:key] ?: key];
+                        addRemoved([catalog legacyTitleForKey:key] ?: key);
                     }
                 }];
                 if (!removed.count) return @"未移除分页";
