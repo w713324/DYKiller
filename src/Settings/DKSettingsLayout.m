@@ -499,6 +499,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"首页推荐", @[
             DKRow(DKKeyFilterLowLikes, @"ic_thumbsdown_outlined_20"),
             DKRow(DKKeyMinimumLikes, @"ic_thumbsup_outlined_20"),
+            DKRow(DKKeyFilterTimeLimitDays, @"ic_playertime_outlined_20"),
             DKRow(DKKeyRemoveRecommendedLive, @"ic_tv_outlined_20"),
             DKRow(DKKeyFilterRecommendedMusic, @"ic_quaver_outlined_20"),
             DKRow(DKKeyFilterRecommendedArticle, @"ic_text_outlined_20"),
