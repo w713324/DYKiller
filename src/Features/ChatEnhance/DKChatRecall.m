@@ -143,7 +143,10 @@ static NSMutableDictionary *DKCErecallTable(void) {
         if ([parsed isKindOfClass:NSDictionary.class]) {
             for (id key in parsed) {
                 id entry = parsed[key];
+                // t 必须是 NSNumber：损坏存档里 t 为字符串等类型时，
+                // 裁剪排序的 compare: 会因类型不符抛异常，整条丢弃。
                 if ([key isKindOfClass:NSString.class] && [entry isKindOfClass:NSDictionary.class] &&
+                    [entry[@"t"] isKindOfClass:NSNumber.class] &&
                     DKCEcontentAvailable(entry[@"c"])) {
                     table[key] = entry;
                 }
