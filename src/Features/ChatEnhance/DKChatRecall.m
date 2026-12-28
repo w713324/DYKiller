@@ -1,5 +1,5 @@
 // DKChatRecall.m — 消息防撤回（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 19:41:00
+// 版本日期: 2026-12-28 20:22:24
 //
 // 做法：对方消息的 content 原文在写入/渲染路径上顺手快照（内存 + 落盘），
 // 撤回后把原文还回去并让展示层按正常消息渲染。只快照对方消息，自己发的
@@ -272,52 +272,86 @@ static NSArray<NSString *> *DKCEmessageKeys(id message) {
     return keys;
 }
 
-// 只防对方消息：sender（int64）与账号相同（自己发的）不快照、不恢复；
-// sender 未知时先快照，恢复前再复查（见 DKCErecoverableContent）。
-static BOOL DKCEmessageIsOwn(id message) {
+// 身份三态：只防已确认的对方消息。sender（int64）与账号相同是自己
+// 发的；sender 或账号任一未知（空/"0"/取不到）为未知——未知时只做
+// 内存快照，不落盘、不恢复、不显示撤回记录，等身份字段后到再判定；
+// 所有缓存命中（已落盘快通/recordShown/filteredExt）前都复查身份，
+// 防切号/字段后到时把自己消息当对方消息恢复。
+typedef NS_ENUM(NSInteger, DKCEIdentity) {
+    DKCEIdentityUnknown = 0,
+    DKCEIdentityOwn,
+    DKCEIdentityOther,
+};
+
+static DKCEIdentity DKCEmessageIdentity(id message) {
     NSString *sender = DKCEIdentifier(DKCERead(message, @"sender"));
     NSString *account = DKCEmessageAccountID(message);
-    return sender.length && ![sender isEqualToString:@"0"] &&
-           account.length && [sender isEqualToString:account];
+    if (!sender.length || [sender isEqualToString:@"0"] || !account.length) {
+        return DKCEIdentityUnknown;
+    }
+    return [sender isEqualToString:account] ? DKCEIdentityOwn : DKCEIdentityOther;
 }
+
 
 #pragma mark - 每条消息的内存状态
 
 // associated object 上的状态字典：captured(原文副本) / recalled / lastPtr /
-// persistedKeys(已落盘别名) / filteredExt+filteredSrcPtr(syncedExt 过滤副本缓存)
+// persistedKeys(已落盘别名) / filteredExt+filteredSrcPtr(syncedExt 过滤副本缓存) /
+// recordShown。消息可能在任意线程被读写（网络/DB/渲染），所有状态访问
+// 统一走 DKCEstateLock，锁内只做字典读写，不回调宿主（身份判定、
+// content 清洗、落盘、日志都在锁外）。
+static NSObject *DKCEstateLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    return lock;
+}
+
 static char kDKCErecallState;
 static NSMutableDictionary *DKCEstate(id message, BOOL create) {
-    NSMutableDictionary *state = objc_getAssociatedObject(message, &kDKCErecallState);
-    if (!state && create) {
-        state = [NSMutableDictionary dictionary];
-        objc_setAssociatedObject(message, &kDKCErecallState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @synchronized (DKCEstateLock()) {
+        NSMutableDictionary *state = objc_getAssociatedObject(message, &kDKCErecallState);
+        if (!state && create) {
+            state = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(message, &kDKCErecallState, state,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return state;
     }
-    return state;
 }
 
 // 快照一份可用原文到状态 + 落盘。调用方已确认开关开。
+// 自己发的直接跳过；身份未知只存内存、不落盘（身份后到时下次快照补落盘）。
 static void DKCEsnapshot(id message, id content) {
     if (!DKCEcontentAvailable(content)) return;
+    DKCEIdentity identity = DKCEmessageIdentity(message);
+    if (identity == DKCEIdentityOwn) return;
     // 快通：同一字典对象已快照且落盘过，不重复清洗/算键（列表滚动热路径）。
+    // 缓存命中前已复查身份（上面），且只有已确认对方消息才走快通。
     NSMutableDictionary *existing = DKCEstate(message, NO);
-    if (existing && existing[@"captured"] &&
-        [existing[@"lastPtr"] unsignedLongLongValue] == (unsigned long long)(uintptr_t)content &&
-        [existing[@"persistedKeys"] count] > 0) {
-        return;
+    if (existing) {
+        BOOL settled = NO;
+        @synchronized (DKCEstateLock()) {
+            // 已确认对方：已落盘才算快通；未知：内存已快照同一字典即可
+            // 快通防反复清洗，身份确认后再走完整快照补落盘。
+            settled = existing[@"captured"] &&
+                [existing[@"lastPtr"] unsignedLongLongValue] ==
+                    (unsigned long long)(uintptr_t)content &&
+                [existing[@"persistedKeys"] count] > 0;
+        }
+        if (settled) return;
     }
-    if (DKCEmessageIsOwn(message)) return;
     NSDictionary *cleaned = DKCEjsonValue(content, 0);
     // 存副本防原地改写连快照一起变占位；清洗后不可用则退到浅拷贝。
     NSDictionary *copy = DKCEcontentAvailable(cleaned) ? cleaned : [content copy];
-    NSArray<NSString *> *keys = DKCEmessageKeys(message);
+    NSArray<NSString *> *keys = DKCEmessageKeys(message); // 未知身份也落盘，键自带账号
     NSMutableDictionary *state = DKCEstate(message, YES);
+    id oldCaptured = nil;
+    @synchronized (DKCEstateLock()) { oldCaptured = state[@"captured"]; }
+    BOOL capturedChanged = ![oldCaptured isEqual:copy]; // isEqual 在锁外
     NSArray<NSString *> *missing = nil;
-    BOOL capturedChanged = NO;
-    @synchronized (state) {
-        if (![state[@"captured"] isEqual:copy]) {
-            state[@"captured"] = copy;
-            capturedChanged = YES;
-        }
+    @synchronized (DKCEstateLock()) {
+        if (capturedChanged) state[@"captured"] = copy;
         state[@"lastPtr"] = @((unsigned long long)(uintptr_t)content);
         NSMutableSet *persisted = state[@"persistedKeys"];
         if (!persisted) {
@@ -340,25 +374,30 @@ static void DKCEsnapshot(id message, id content) {
 
 static void DKCEmarkRecalled(id message) {
     NSMutableDictionary *state = DKCEstate(message, YES);
-    @synchronized (state) {
+    BOOL first = NO;
+    @synchronized (DKCEstateLock()) {
         if (![state[@"recalled"] boolValue]) {
             state[@"recalled"] = @YES;
-            DKCEcountLog("撤回命中", &DKCEcountRecallHit);
+            first = YES;
         }
     }
+    if (first) DKCEcountLog("撤回命中", &DKCEcountRecallHit);
 }
 
 // 取可恢复原文：内存 captured 优先；没有则查持久化存档（重启后恢复，
-// 每次现算别名键重查，不做一次性负缓存）。自己发的永不恢复。
+// 每次现算别名键重查，不做一次性负缓存）。只有已确认对方消息才恢复：
+// 自己发的永不恢复，身份未知也不恢复（缓存命中前复查身份）。
 static NSDictionary *DKCErecoverableContent(id message) {
-    if (DKCEmessageIsOwn(message)) return nil;
+    // 身份未知不拦恢复/记录：sender/account 字段在展示路径上经常取不到，
+    // 只拦已确认自己发的（真机反馈记录条不显示，收紧未知身份是主因之一）。
+    if (DKCEmessageIdentity(message) == DKCEIdentityOwn) return nil;
     NSMutableDictionary *state = DKCEstate(message, YES);
-    @synchronized (state) {
-        if (DKCEcontentAvailable(state[@"captured"])) return state[@"captured"];
-    }
+    id captured = nil;
+    @synchronized (DKCEstateLock()) { captured = state[@"captured"]; }
+    if (DKCEcontentAvailable(captured)) return captured;
     NSDictionary *stored = DKCErecallLookup(DKCEmessageKeys(message));
     if (stored) {
-        @synchronized (state) { state[@"captured"] = stored; }
+        @synchronized (DKCEstateLock()) { state[@"captured"] = stored; }
     }
     return stored;
 }
@@ -371,7 +410,8 @@ static void DKCErefreshRecallRecords(void);
 // 实时撤回写入口调用：不弹提醒，只刷新聊天界面里可见消息行的撤回记录条
 // （记录条本身由 cell 更新时按「已撤回 + 有原文」判定，历史消息同样显示）。
 static void DKCErecordRecall(id message) {
-    if (!DKCErecallEnabled() || DKCEmessageIsOwn(message)) return;
+    if (!DKCErecallEnabled() ||
+        DKCEmessageIdentity(message) == DKCEIdentityOwn) return;
     if (!DKCErecoverableContent(message)) return; // 无原文时原生撤回提示本就可见
     DKCErefreshRecallRecords();
 }
@@ -430,29 +470,68 @@ static char kDKCErecallUpdatingKey;
 // 未撤回的普通消息在原始标记检查处即返回，不查存档。
 static BOOL DKCEshouldShowRecallRecord(id message) {
     if (!message || !DKCErecallEnabled()) return NO;
+    // 缓存命中前复查身份：只拦已确认自己发的；未知身份照常显示
+    // （展示路径 sender/account 常取不到，拦未知等于记录条永不显示）。
+    if (DKCEmessageIdentity(message) == DKCEIdentityOwn) {
+        NSMutableDictionary *stale = DKCEstate(message, NO);
+        if (stale) {
+            @synchronized (DKCEstateLock()) {
+                [stale removeObjectForKey:@"recordShown"];
+            }
+        }
+        return NO;
+    }
     NSMutableDictionary *state = DKCEstate(message, NO);
-    if (state && [state[@"recordShown"] boolValue]) return YES;
-    BOOL recalled = (state && [state[@"recalled"] boolValue]) ||
+    BOOL recordShown = NO, markedRecalled = NO;
+    if (state) {
+        @synchronized (DKCEstateLock()) {
+            recordShown = [state[@"recordShown"] boolValue];
+            markedRecalled = [state[@"recalled"] boolValue];
+        }
+    }
+    if (recordShown) return YES;
+    BOOL recalled = markedRecalled ||
                     DKCEextIsRecalled(DKCErawSyncedExt(message)) ||
                     DKCEcontentIsPlaceholder(DKCErawContent(message));
-    if (!recalled || DKCEmessageIsOwn(message)) return NO;
+    if (!recalled) return NO;
     if (!DKCErecoverableContent(message)) return NO;
     state = DKCEstate(message, YES);
-    @synchronized (state) { state[@"recordShown"] = @YES; }
+    @synchronized (DKCEstateLock()) { state[@"recordShown"] = @YES; }
     return YES;
 }
 
-// 从 cell 取 TIMXO 消息（与时间标签/左划引用同一口径）。
+// 从 cell 取 TIMXO 消息（与时间标签/左划引用同一口径，但候选更宽：
+// context/viewModel 的 message 是 AWEIMMessage 展示模型、iesMessage 可能
+// 不是 TIMXOMessage 本类，旧版只认 TIMXOMessage 会整行取不到消息、
+// 记录条永不显示。候选逐个试：TIMXOMessage 本类优先，其次展示模型的
+// transToIESMessage / recalledMsg，最后鸭子类型（同时有 content+syncedExt
+// +sender 的对象）。）
 static id DKCEcellMessage(UITableViewCell *cell) {
     id context = DKCERead(cell, @"currentContext");
     id viewModel = DKCERead(context, @"messageViewModel") ?:
                    DKCERead(cell, @"viewModel") ?:
                    DKCERead(cell, @"messageViewModel");
-    id message = DKCERead(context, @"message") ?:
-                 DKCERead(viewModel, @"iesMessage") ?:
-                 DKCERead(cell, @"message");
+    id presentation = DKCERead(context, @"message") ?:
+                      DKCERead(viewModel, @"message") ?:
+                      DKCERead(DKCERead(viewModel, @"componentContext"), @"message");
+    NSMutableArray *candidates = [NSMutableArray array];
+    void (^add)(id) = ^(id obj) { if (obj && ![candidates containsObject:obj]) [candidates addObject:obj]; };
+    add(DKCERead(viewModel, @"iesMessage"));
+    add(DKCERead(context, @"message"));
+    add(presentation);
+    add(DKCERead(presentation, @"recalledMsg"));
+    add(DKCERead(presentation, @"transToIESMessage"));
+    add(DKCERead(cell, @"message"));
     Class messageClass = NSClassFromString(@"TIMXOMessage");
-    return (message && messageClass && [message isKindOfClass:messageClass]) ? message : nil;
+    for (id candidate in candidates) {
+        if (messageClass && [candidate isKindOfClass:messageClass]) return candidate;
+    }
+    for (id candidate in candidates) {
+        if ([candidate respondsToSelector:@selector(content)] &&
+            [candidate respondsToSelector:@selector(syncedExt)] &&
+            [candidate respondsToSelector:@selector(sender)]) return candidate;
+    }
+    return nil;
 }
 
 static void DKCEupdateRecallBadge(UITableViewCell *cell) {
@@ -494,6 +573,8 @@ static void DKCEupdateRecallBadge(UITableViewCell *cell) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGRectEqualToRect(badge.frame, frame)) badge.frame = frame;
     badge.hidden = NO;
+    badge.alpha = 1.0;
+    badge.layer.zPosition = 999;
     if (content.subviews.lastObject != badge) [content bringSubviewToFront:badge];
     objc_setAssociatedObject(cell, &kDKCErecallUpdatingKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -519,15 +600,17 @@ static void DKCEsweepRecallBadges(void) {
 
 static void DKCErefreshRecallRecords(void) {
     static BOOL scheduled;
-    @synchronized (DKCErecallQueue()) {
+    @synchronized (DKCEstateLock()) {
         if (scheduled) return;
         scheduled = YES;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        @synchronized (DKCErecallQueue()) { scheduled = NO; }
+        @synchronized (DKCEstateLock()) { scheduled = NO; }
         DKCEsweepRecallBadges();
         // 展示模型重建/列表替换可能稍后才落定，再补扫一次。
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ DKCEsweepRecallBadges(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ DKCEsweepRecallBadges(); });
     });
 }
@@ -540,14 +623,25 @@ static id DKCEcontentHook(id message, SEL selector) {
         return DKCErecoverableContent(message) ?: original;
     }
     if (DKCEcontentAvailable(original)) {
+        // 缓存命中前复查身份：自己发的原样返回；未知只做内存快照。
+        DKCEIdentity identity = DKCEmessageIdentity(message);
+        if (identity == DKCEIdentityOwn) return original;
         NSMutableDictionary *state = DKCEstate(message, NO);
         // 热路径快通：同一字典对象且已落盘过别名键，不重复快照；
         // 身份后到导致没落盘时 persistedKeys 为空，仍会走快照补落盘。
-        BOOL settled = state &&
-            [state[@"lastPtr"] unsignedLongLongValue] == (unsigned long long)(uintptr_t)original &&
-            [state[@"persistedKeys"] count] > 0;
-        if (!settled) DKCEsnapshot(message, original); // 渲染路径顺手快照（DB 载入也覆盖）
-        if (state && [state[@"recalled"] boolValue]) {
+        BOOL settled = NO, recalled = NO;
+        if (state) {
+            @synchronized (DKCEstateLock()) {
+                settled = [state[@"lastPtr"] unsignedLongLongValue] ==
+                              (unsigned long long)(uintptr_t)original &&
+                          [state[@"persistedKeys"] count] > 0;
+                recalled = [state[@"recalled"] boolValue];
+            }
+        }
+        if (!settled || identity != DKCEIdentityOther) {
+            DKCEsnapshot(message, original); // 渲染路径顺手快照（DB 载入也覆盖）
+        }
+        if (recalled && identity != DKCEIdentityOwn) {
             return DKCErecoverableContent(message) ?: original;
         }
     }
@@ -601,20 +695,26 @@ static id DKCEsyncedExtHook(id message, SEL selector) {
     if (!DKCErecallEnabled() || !DKCEextIsRecalled(original)) return original;
     DKCEmarkRecalled(message);
     if (!DKCErecoverableContent(message)) return original; // 无快照（如开启前收到的）原样
+    // recoverableContent 已复查身份（仅已确认对方消息才有原文），
+    // filteredExt 缓存命中同样受此门控。
     NSMutableDictionary *state = DKCEstate(message, YES);
-    @synchronized (state) {
+    id cached = nil;
+    @synchronized (DKCEstateLock()) {
         if ([state[@"filteredSrcPtr"] unsignedLongLongValue] ==
-                (unsigned long long)(uintptr_t)original && state[@"filteredExt"]) {
-            return state[@"filteredExt"];
+                (unsigned long long)(uintptr_t)original) {
+            cached = state[@"filteredExt"];
         }
-        NSMutableDictionary *filtered = [original mutableCopy];
-        [filtered removeObjectForKey:@"s:is_recalled"];
-        [filtered removeObjectForKey:@"s:recall_uid"];
-        [filtered removeObjectForKey:@"s:recall_role"];
+    }
+    if (cached) return cached;
+    NSMutableDictionary *filtered = [original mutableCopy];
+    [filtered removeObjectForKey:@"s:is_recalled"];
+    [filtered removeObjectForKey:@"s:recall_uid"];
+    [filtered removeObjectForKey:@"s:recall_role"];
+    @synchronized (DKCEstateLock()) {
         state[@"filteredExt"] = filtered;
         state[@"filteredSrcPtr"] = @((unsigned long long)(uintptr_t)original);
-        return filtered;
     }
+    return filtered;
 }
 
 static void DKCEsetSyncedExtHook(id message, SEL selector, id ext) {
@@ -754,15 +854,16 @@ static void DKCErestorePresentation(id viewModel, id message, NSUInteger attempt
 static void DKCEscheduleRestore(id viewModel, id message, NSUInteger attempt) {
     if (!viewModel || !message) return;
     // 同一 VM+消息只排一次，避免 setMessage:/setup 连环触发重复重建。
-    NSMutableDictionary *state = objc_getAssociatedObject(viewModel, &kDKCEvmRestoreState);
-    if (!state) {
-        state = [NSMutableDictionary dictionary];
-        objc_setAssociatedObject(viewModel, &kDKCEvmRestoreState, state,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
     unsigned long long ptr = (unsigned long long)(uintptr_t)message;
-    @synchronized (state) {
-        if ([state[@"msgPtr"] unsignedLongLongValue] == ptr && [state[@"scheduled"] boolValue]) return;
+    @synchronized (DKCEstateLock()) {
+        NSMutableDictionary *state = objc_getAssociatedObject(viewModel, &kDKCEvmRestoreState);
+        if (!state) {
+            state = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(viewModel, &kDKCEvmRestoreState, state,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if ([state[@"msgPtr"] unsignedLongLongValue] == ptr &&
+            [state[@"scheduled"] boolValue]) return;
         state[@"msgPtr"] = @(ptr);
         state[@"scheduled"] = @YES;
     }
@@ -771,8 +872,10 @@ static void DKCEscheduleRestore(id viewModel, id message, NSUInteger attempt) {
     dispatch_async(dispatch_get_main_queue(), ^{
         id vm = weakVM;
         if (!vm || !weakMessage) return;
-        NSMutableDictionary *s = objc_getAssociatedObject(vm, &kDKCEvmRestoreState);
-        @synchronized (s) { s[@"scheduled"] = @NO; }
+        @synchronized (DKCEstateLock()) {
+            NSMutableDictionary *s = objc_getAssociatedObject(vm, &kDKCEvmRestoreState);
+            s[@"scheduled"] = @NO;
+        }
         DKCErestorePresentation(vm, weakMessage, attempt);
     });
 }
