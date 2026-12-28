@@ -1,5 +1,5 @@
 // DKEnhanceSettings.xm — 功能增强新增项设置注册：私信 / 个人主页 / 直播。
-// 版本日期: 2026-12-28 17:04:41
+// 版本日期: 2026-12-28 18:15:00
 
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -22,8 +22,10 @@
            @"左边侧边栏不显示常用小程序。" ],
         @[ DKKeyNearbyHideGroupBuy, @"隐藏同城团购",
            @"同城页面不显示团购入口。" ],
+        @[ DKKeyChatTimeLabel, @"私聊消息时间",
+           @"私信聊天页每条消息气泡旁显示时间标签（发出的在左、收到的在右），系统提示不加。" ],
         @[ DKKeyLiveViewerCount, @"直播实时人数",
-           @"直播间内浮层显示真实在线人数。" ],
+           @"直播间右上角人数原地显示真实在线人数（精确值，如 10万+ 显示具体数字），不另加浮层。" ],
         @[ DKKeyLiveDuration, @"直播时长",
            @"直播间内浮层显示已开播时长，实时走字。" ],
         @[ DKKeyLiveHideEnterNotice, @"隐藏进房提示",
@@ -40,6 +42,54 @@
            @"直播间内不显示底部输入框与互动按钮（横屏时为顶部栏），无法在房内打字、送礼。" ],
         @[ DKKeyLiveHideAnchorInfo, @"隐藏顶部主播信息",
            @"直播间内不显示左上角主播信息栏。" ],
+        @[ DKKeyLiveHideRankEntrance, @"隐藏直播热榜",
+           @"直播间内不显示小时榜/人气榜等热榜入口。" ],
+        @[ DKKeyLiveHideWelfareEntrance, @"隐藏红包悬浮",
+           @"直播间内不显示红包、福袋等悬浮入口（红包/福袋助手不受影响）。" ],
+        @[ DKKeyLiveHideKTVSong, @"隐藏直播点歌",
+           @"直播间内不显示点歌指示。" ],
+        @[ DKKeyLiveHideGoods, @"隐藏商品推广",
+           @"直播间内不显示右下角商品卡片与活动推广横幅。" ],
+        @[ DKKeyLiveHideHotMessage, @"隐藏大家在说",
+           @"直播间内不显示公屏上方的「大家在说」热词。" ],
+        @[ DKKeyLiveHideSticker, @"隐藏文字贴纸",
+           @"直播间内不显示主播设置的文字贴纸与预约直播面板。" ],
+        @[ DKKeyLiveHideGiftChallenge, @"隐藏礼物挑战",
+           @"直播间内不显示礼物挑战列表。" ],
+        @[ DKKeyLiveHideEnterEffect, @"隐藏进场特效",
+           @"直播间内不显示会员/特殊用户进场动画特效。" ],
+        @[ DKKeyLiveHideCellularAlert, @"隐藏流量提醒",
+           @"直播间内不显示移动数据流量提醒弹窗。" ],
+        @[ DKKeyLiveHideLivePlayground, @"隐藏直播广场",
+           @"不显示直播广场入口。" ],
+        @[ DKKeyLiveHideLiveDiscovery, @"隐藏直播发现",
+           @"不显示直播页发现/回访控件。" ],
+        @[ DKKeyLiveHideEnterLiveTip, @"隐藏进入直播提示",
+           @"直播卡片上不显示进入直播提示（自动进房另由「禁止自动进入直播」控制）。" ],
+        @[ DKKeyLiveHideClearButton, @"隐藏退出清屏",
+           @"直播间内不显示退出清屏按钮。" ],
+        @[ DKKeyLiveHideMirrorButton, @"隐藏投屏按钮",
+           @"直播间内不显示投屏按钮。" ],
+        @[ DKKeyLiveHideFullscreenButton, @"隐藏横屏按钮",
+           @"直播间内不显示横屏按钮。" ],
+        @[ DKKeyLiveHideCloseButton, @"隐藏关闭按钮",
+           @"直播间内不显示右上角关闭按钮（退出直播可用手势/返回）。" ],
+        @[ DKKeyLiveData, @"直播间数据",
+           @"进直播间后右侧出现「数据」入口，点开看房间详情、人气排名、观众贡献榜等。" ],
+        @[ DKKeyLivePKBar, @"PK进度条",
+           @"PK 时在官方进度条上显示双方精确比分与差值。" ],
+        @[ DKKeyLiveRedEnvelope, @"红包助手",
+           @"自动抢当前直播间明确免费、无条件的普通红包；付费（含1钻）、粉丝团、关注、口令等一律跳过，不花钻。" ],
+        @[ DKKeyLiveLuckyBag, @"福袋助手",
+           @"自动参与当前直播间免费无条件的普通福袋；口令、关注、粉丝团、送礼等条件一律跳过，不花钻、不代发评论。" ],
+        @[ DKKeyLiveSuperLucky, @"超级福袋助手",
+           @"自动参与超级福袋中明确免费的已知任务（观看/指定评论/免费购物粉丝团）；付费与未知任务跳过。" ],
+        @[ DKKeyLivePoints, @"直播自动领积分",
+           @"在直播间内静默检查并领取已完成的观看积分/奖励，当日领完即停。" ],
+        @[ DKKeyLiveDisableAutoEnter, @"禁止自动进入直播",
+           @"直播卡片倒计时结束不自动进房，手动点击进入正常。" ],
+        @[ DKKeyLiveDisablePCDN, @"禁用直播PCDN",
+           @"不启动直播 PCDN（P2P 上行分发），只走普通拉流。" ],
     ];
     for (NSArray<NSString *> *entry in items) {
         NSString *key = entry[0], *title = entry[1], *info = entry[2];
@@ -47,4 +97,12 @@
             return DKSettingsWithInfo(DKMakeSwitch(key, title, info), info);
         });
     }
+    DKSettingsRegister(DKKeyLiveQuality, ^AWESettingItemModel *{
+        NSString *info = @"进直播间默认切到所选画质，该档不存在时向低档回退；自动为不干预。";
+        return DKSettingsWithInfo(
+            DKMakeChoice(DKKeyLiveQuality, @"默认直播画质",
+                         @[ @"自动", @"最高可用", @"原画", @"蓝光帧彩",
+                            @"蓝光", @"超清", @"高清", @"标清" ]),
+            info);
+    });
 }
