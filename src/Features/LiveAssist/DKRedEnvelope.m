@@ -1,5 +1,5 @@
 // DKRedEnvelope.m — 红包助手（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:00:00
+// 版本日期: 2026-12-28 20:21:22
 // 接口（类名/字段/官方打开方式）借鉴社区同类开源插件（MIT），本文件代码为独立重写。
 // 策略：开关 DYKillerLiveRedEnvelope 默认关；只抢「明确免费 + 无条件」的普通红包。
 // 付费（含 1 钻/人气票）、粉丝团、关注、任务、口令、非普通红包（惊喜礼物/券）一律跳过。
@@ -372,11 +372,13 @@ static NSArray *ZREQueue;
 static NSMutableOrderedSet<NSString *> *ZREHandled; // 本会话已尝试/已跳过的 boxId（插入序，淘汰最旧），防重复点击
 static BOOL ZREBusy;
 static NSTimeInterval ZRELastDrive;
+static BOOL ZREDriveTrailing; // 节流/busy 时已排了一次 trailing drive（合并防丢工作）
 
 static void ZREDrive(void);
+static void ZREInstall(void);
 static void ZREScheduleDrive(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ ZREDrive(); });
+                   dispatch_get_main_queue(), ^{ ZREInstall(); ZREDrive(); });
 }
 
 static void ZREMarkHandled(NSString *box) {
@@ -388,7 +390,10 @@ static void ZREMarkHandled(NSString *box) {
         [ZREHandled removeObjectsInRange:NSMakeRange(0, ZREHandled.count / 2)];
 }
 
-// 打开官方面板后轮询扫描；点击/否决/超时后收起我们打开的面板
+// 打开官方面板后轮询扫描；点击/否决/超时后收起我们打开的面板。
+// 只认打开后新形成的 presented VC 为自己打开的面板（记录身份）：只扫描
+// 它的子树，点击/dismiss/恢复 alpha 前都核对身份；官方面板若不形成新
+// presented VC 就放弃点击，绝不退化扫描整房、绝不 dismiss 任意顶层 VC。
 static void ZREOpenAndClaim(id model, NSString *box) {
     ZREBusy = YES;
     UIViewController *before = ZRETopVC();
@@ -408,39 +413,81 @@ static void ZREOpenAndClaim(id model, NSString *box) {
 
     __block NSUInteger polls = 0;
     __block BOOL finished = NO;
+    __block __weak UIViewController *panelVC = nil; // 自己打开的面板身份（弱引用，面板没了即 nil）
+    __block __weak UIView *panelRoot = nil;
+    __block CGFloat panelAlpha = 1;
+    __block BOOL panelAlphaSet = NO;
     __block void (^poll)(void);
     void (^finish)(NSString *) = ^(NSString *why) {
         if (finished) return;
         finished = YES;
-        poll = nil; // 断开 poll 自引用（此前 poll 从未赋值，轮询永不执行）
+        poll = nil; // 断开 poll 自引用
         NSLog(@"[DYKiller LiveAssist] 红包 %@ %@", box, why);
+        UIViewController *panel = panelVC;
+        UIView *root = panelRoot;
+        CGFloat alpha = panelAlpha;
+        BOOL alphaSet = panelAlphaSet;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            UIViewController *top = ZRETopVC();
-            if (top && top != before && top.presentingViewController)
-                [top dismissViewControllerAnimated:NO completion:nil];
-            else if (top && top != before) top.viewIfLoaded.alpha = 1;
+            // 只动自己打开的面板：先恢复 alpha；未被别的 VC 盖住才 dismiss 它本身，
+            // 顶层是结果页/用户页面时绝不误关。
+            if (panel && root && panel.viewIfLoaded == root && alphaSet) root.alpha = alpha;
+            if (panel && panel.presentingViewController && ZRETopVC() == panel)
+                [panel dismissViewControllerAnimated:NO completion:nil];
             ZREBusy = NO;
-            ZREScheduleDrive();
+            ZREScheduleDrive(); // busy 期间积压的红包 trailing 处理，不丢工作
         });
     };
+    // 总超时看门狗：Web JS 回调永不回来/面板卡死也不能永久 busy。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!finished) finish(@"面板总超时，放弃");
+    });
     poll = ^{
         if (finished) return;
         if (!DKPrefBool(@"DYKillerLiveRedEnvelope") ||
             UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
             finish(@"开关已关/切后台，放弃"); return;
         }
-        UIViewController *top = ZRETopVC();
-        UIView *root = (top && top != before) ? top.viewIfLoaded : before.viewIfLoaded;
-        if (root && top != before) root.alpha = 0.02; // 压低我们打开的面板，不打扰当前画面
-        if (root) {
+        // 认领面板：打开后新出现、且确为 presented 的顶层 VC 才算自己打开的
+        if (!panelVC) {
+            UIViewController *top = ZRETopVC();
+            if (top && top != before && top.presentingViewController) {
+                panelVC = top;
+                panelRoot = top.viewIfLoaded;
+                if (panelRoot) {
+                    panelAlpha = panelRoot.alpha;
+                    panelRoot.alpha = 0.02; // 压低自己打开的面板，不打扰当前画面
+                    panelAlphaSet = YES;
+                }
+            }
+        }
+        if (panelVC && !panelRoot) { // 面板 view 晚加载时补认领根视图与 alpha
+            panelRoot = panelVC.viewIfLoaded;
+            if (panelRoot && !panelAlphaSet) {
+                panelAlpha = panelRoot.alpha;
+                panelRoot.alpha = 0.02;
+                panelAlphaSet = YES;
+            }
+        }
+        UIViewController *panel = panelVC;
+        UIView *root = panelRoot;
+        if (panel && panel.presentedViewController) {
+            finish(@"面板被其他页面盖住，放弃"); return;
+        }
+        BOOL ready = panel && root && panel.viewIfLoaded == root && root.window &&
+                     ZRETopVC() == panel;
+        if (ready) {
             BOOL veto = NO, freeProof = NO, submitted = NO;
             NSArray<ZRETarget *> *targets = ZREScanPanel(root, &veto, &freeProof, &submitted);
             if (submitted) { finish(@"面板显示已抢/已结束"); return; }
             if (veto) { finish(@"面板含付费/条件文案，跳过"); return; }
             if (targets.count == 1) {
                 if (!freeProof) { finish(@"面板未明确免费，跳过"); return; }
-                // 点击前二次复核：模型仍在队列且仍合格
+                // 点击前二次复核：面板身份未变、模型仍在队列且仍合格
+                if (panelVC != panel || ZRETopVC() != panel || !root.window) {
+                    finish(@"面板身份已变化，放弃"); return;
+                }
                 BOOL stillThere = NO;
                 for (id m in ZREQueue)
                     if ([ZREBoxID(m) isEqualToString:box] && ZREModelEligible(m)) stillThere = YES;
@@ -452,6 +499,7 @@ static void ZREOpenAndClaim(id model, NSString *box) {
             // 原生/Lynx 无目标时试 Web 面板（只在最后几轮，避免重复 JS 点击）
             if (polls >= 10) {
                 ZREWebClaim(root, ^(NSString *state) {
+                    if (finished) return;
                     polls++;
                     if ([state isEqualToString:@"clicked"]) finish(@"已点击抢红包(Web)");
                     else if ([state isEqualToString:@"veto"]) finish(@"Web 面板含付费/条件，跳过");
@@ -463,7 +511,11 @@ static void ZREOpenAndClaim(id model, NSString *box) {
                 return;
             }
         }
-        if (++polls > 14) { finish(@"面板超时未就绪，跳过"); return; }
+        if (++polls > 14) {
+            finish(panel ? @"面板超时未就绪，跳过"
+                         : @"官方面板未形成新 presented VC，放弃（不扫整房）");
+            return;
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), poll);
     };
@@ -475,10 +527,22 @@ static void ZREDrive(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ ZREDrive(); }); return;
     }
-    if (ZREBusy || !DKPrefBool(@"DYKillerLiveRedEnvelope")) return;
+    if (!DKPrefBool(@"DYKillerLiveRedEnvelope")) return;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    if (now - ZRELastDrive < 1.0) return;
+    if (ZREBusy || now - ZRELastDrive < 1.0) {
+        // 节流/busy 不丢工作：合并排一次 trailing drive，忙完/间隔到再处理。
+        if (!ZREDriveTrailing) {
+            ZREDriveTrailing = YES;
+            NSTimeInterval delay = ZREBusy ? 1.0 : MAX(0.05, 1.0 - (now - ZRELastDrive));
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                ZREDriveTrailing = NO;
+                ZREDrive();
+            });
+        }
+        return;
+    }
     ZRELastDrive = now;
     for (id model in ZREQueue) {
         NSString *box = ZREBoxID(model);
@@ -546,30 +610,24 @@ static void ZREHookDidClose(id self, SEL cmd, id room, long long type) {
 }
 
 static void ZREInstall(void) {
-    if (!ZREOrigSetQueue)
-        DKLAHook(@"HTSRedEnvelopeStore", NSSelectorFromString(@"setRedEnvelopeQueue:"),
-                (IMP)ZREHookSetQueue, &ZREOrigSetQueue);
-    if (!ZREOrigSetResult)
-        DKLAHook(@"HTSRedEnvelopeStore", NSSelectorFromString(@"setResultArray:"),
-                (IMP)ZREHookSetResult, &ZREOrigSetResult);
-    if (!ZREOrigSetStore)
-        DKLAHook(@"IESLiveRedEnvelopeFragment", NSSelectorFromString(@"setStore:"),
-                (IMP)ZREHookSetStore, &ZREOrigSetStore);
-    if (!ZREOrigShow)
-        DKLAHook(@"IESLiveRedEnvelopeFragment", NSSelectorFromString(@"showRedEnvelopeViewWith:"),
-                (IMP)ZREHookShow, &ZREOrigShow);
-    if (!ZREOrigManagerRoom)
-        DKLAHook(@"IESLiveLuckyBoxServiceManager", NSSelectorFromString(@"setRoomModel:"),
-                (IMP)ZREHookManagerRoom, &ZREOrigManagerRoom);
-    if (!ZREOrigManagerOpen)
-        DKLAHook(@"IESLiveLuckyBoxServiceManager", NSSelectorFromString(@"openGrabLuckyBoxView"),
-                (IMP)ZREHookManagerOpen, &ZREOrigManagerOpen);
-    if (!ZREOrigViewDidAppear)
-        DKLAHook(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
-                (IMP)ZREHookViewDidAppear, &ZREOrigViewDidAppear);
-    if (!ZREOrigDidClose)
-        DKLAHook(@"IESLiveAudienceViewController", NSSelectorFromString(@"didCloseRoom:closeType:"),
-                (IMP)ZREHookDidClose, &ZREOrigDidClose);
+    // 带签名校验安装（编码按各 hook 函数现有假设写：对象参 @、BOOL 参 B、
+    // long long 参 q）；类未加载静默等重试，签名不符记日志跳过、不回落类方法。
+    DKLAHookCheckedNamed(@"HTSRedEnvelopeStore", NSSelectorFromString(@"setRedEnvelopeQueue:"),
+                         (IMP)ZREHookSetQueue, &ZREOrigSetQueue, "v@:@");
+    DKLAHookCheckedNamed(@"HTSRedEnvelopeStore", NSSelectorFromString(@"setResultArray:"),
+                         (IMP)ZREHookSetResult, &ZREOrigSetResult, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveRedEnvelopeFragment", NSSelectorFromString(@"setStore:"),
+                         (IMP)ZREHookSetStore, &ZREOrigSetStore, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveRedEnvelopeFragment", NSSelectorFromString(@"showRedEnvelopeViewWith:"),
+                         (IMP)ZREHookShow, &ZREOrigShow, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveLuckyBoxServiceManager", NSSelectorFromString(@"setRoomModel:"),
+                         (IMP)ZREHookManagerRoom, &ZREOrigManagerRoom, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveLuckyBoxServiceManager", NSSelectorFromString(@"openGrabLuckyBoxView"),
+                         (IMP)ZREHookManagerOpen, &ZREOrigManagerOpen, "v@:");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
+                         (IMP)ZREHookViewDidAppear, &ZREOrigViewDidAppear, "v@:B");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"didCloseRoom:closeType:"),
+                         (IMP)ZREHookDidClose, &ZREOrigDidClose, "v@:@q");
 }
 
 __attribute__((constructor)) static void DKRedEnvelopeInit(void) {
@@ -578,4 +636,12 @@ __attribute__((constructor)) static void DKRedEnvelopeInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                        (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ ZREInstall(); });
+    // 类懒加载时靠新 bundle 加载/App 回前台幂等补装（不止 constructor 后 5 秒）；
+    // 回前台顺带 drive 一次，补上后台期间积压的红包。
+    DKLARetryInstallOnLoad(^{ ZREInstall(); });
+    [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        ZREScheduleDrive();
+    }];
 }
