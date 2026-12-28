@@ -345,64 +345,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
     ]);
 
-    DKSettingsPage *glass = [[DKSettingsPage alloc] initWithTitle:@"液态玻璃 (iOS26+)"
-                                                             icon:@"ic_rectangleonrectangleup_outlined_20"
-                                                       identifier:DKKeySettingsPageGlass
-                                                         sections:@[
-        DKSection(@"顶栏", @[
-            DKRow(DKKeyTopBarGlass, @"ic_module_outlined_20"),
-            DKRow(DKKeyTopBarGlassHeight, @"ic_zoomout_outlined_20"),
-            DKRow(DKKeyTopBarGlassLength, @"ic_zoomoutrectangle_outlined"),
-        ]),
-        DKSection(@"底栏", @[
-            DKRow(DKKeyGlassTabBar, @"ic_module_outlined_20"),
-            DKRow(DKKeyGlassTabBarCapsuleHeight, @"ic_zoomout_outlined_20"),
-            DKRow(DKKeyGlassTabBarCapsuleLength, @"ic_zoomoutrectangle_outlined"),
-            DKRow(DKKeyGlassTabBarPlusSize, @"ic_camera_outlined"),
-            DKRow(DKKeyGlassTabBarCollapse, @"ic_squaresplit_outlined_20"),
-            DKRow(DKKeyGlassTabBarCollapseHideDot, @"ic_bellslash_outlined"),
-            DKRow(DKKeyGlassTabBarPadPosition, @"ic_squaresplit_outlined_20"),
-        ]),
-        DKSection(@"音频可视化", @[
-            DKRow(DKKeyAudioVizPosition, @"ic_playbackquaver_outlined"),
-            DKRow(DKKeyAudioVizStyle, @"ic_squaretriangle_outlined_20"),
-        ]),
-        DKSection(@"评论区", @[
-            DKRow(DKKeyCommentGlass, @"ic_comment_outlined_20"),
-        ]),
-        DKSection(@"分享面板", @[
-            DKRow(DKKeySharePanelGlass, @"ic_share_outlined"),
-        ]),
-        DKSection(@"聊天页", @[
-            DKRow(DKKeyChatInputGlass, @"ic_msg_outlined_20"),
-            DKNotedPage(@"聊天页顶栏自定义", @"ic_rectangleportraitmagic_outlined_20", DKKeyChatTopCustomPage,
-                        @"调整聊天页顶栏的模糊效果与头像信息排列，需先开启「聊天页液态玻璃」。", @[
-                DKSection(@"模糊", @[
-                    DKRow(DKKeyChatTopBlur, @"ic_rectangleportraitwater_outlined_20"),
-                ]),
-                DKSection(@"头像与信息", @[
-                    DKRow(DKKeyChatTopCenter, @"ic_personcircle_outlined"),
-                    DKRow(DKKeyChatTopStreakPosition, @"ic_fire_outlined_20"),
-                    DKRow(DKKeyChatTopOnlinePosition, @"ic_user_outlined_20"),
-                ]),
-            ]),
-        ]),
-        DKSection(@"图文详情页", @[
-            DKRow(DKKeyNoteDetailGlass, @"ic_image_outlined_20"),
-        ]),
-        DKSection(@"听抖音", @[
-            DKRow(DKKeyListenFeedGlass, @"ic_playbackquaver_outlined"),
-        ]),
-        DKSection(@"长按菜单", @[
-            DKRow(DKKeyFeedMenuGlass, @"ic_squaresplit_outlined_20"),
-        ]),
-        DKSection(@"应用内通知", @[
-            DKRow(DKKeyInnerNotiGlass, @"ic_msg_outlined_20"),
-            DKRow(DKKeyInnerNotiCorner, @"ic_circletop_outlined"),
-            DKRow(DKKeyTipsGlass, @"ic_msg_outlined_20"),
-            DKRow(DKKeyMediaSaveGlass, @"ic_boxarrowdown_outlined"),
-        ]),
-    ]];
+    // 无液态玻璃版：液态玻璃设置页已移除。
 
     DKSettingsPage *enhance = DKPage(@"功能增强", @"ic_squaresplit_outlined_20", @[
         DKSection(@"视频", @[
@@ -560,7 +503,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                                                              action:DKSettingsLinkAuthor];
 
     return @[
-        DKSection(@"功能", @[ interface, appearance, glass, enhance, media, filter ]),
+        DKSection(@"功能", @[ interface, appearance, enhance, media, filter ]),
         [[DKSettingsSection alloc] initWithHeader:@"DYKiller" footer:kDKDisclaimer
                                              rows:@[ tools, backup, author ]],
     ];
