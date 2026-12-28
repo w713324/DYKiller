@@ -1,5 +1,5 @@
 // DKLivePoints.m — 直播自动领奖/领积分（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:00:00
+// 版本日期: 2026-12-28 20:21:22
 // 接口借鉴社区同类插件（MIT）的领积分模块：
 // quiz/box 的 enter/refresh/click 接口、三条原生请求通道、账本防重复思路；
 // 本文件为独立重写，未复制其代码。
@@ -65,10 +65,10 @@ static NSString *ZLPDay(NSDate *date) {
 static NSString *ZLPRoomResolve(id obj, NSUInteger depth, NSHashTable *seen, NSUInteger *budget) {
     if (!obj || depth > 5 || !*budget || [seen containsObject:obj]) return nil;
     (*budget)--; [seen addObject:obj];
-    NSString *n = ZLPIdentifier(obj);
-    if (n) return n;
-    for (NSString *key in @[@"roomID", @"roomIdStr", @"roomId", @"room_id_str", @"room_id",
-                            @"idStr", @"id_str", @"identifier"]) {
+    // 只接受明确的 room 字段：裸数字/字符串、通用 id/idStr/identifier 都不采信
+    // （那可能是用户/活动 id，误当 room 会串房领积分）。
+    NSString *n = nil;
+    for (NSString *key in @[@"roomID", @"roomIdStr", @"roomId", @"room_id_str", @"room_id"]) {
         n = ZLPIdentifier(ZLPGet(obj, key));
         if (n) return n;
     }
@@ -139,7 +139,9 @@ static NSDictionary *ZLPParse(id response) {
     for (id row in raw) {
         if (![row isKindOfClass:NSDictionary.class]) return nil;
         NSNumber *box = ZLPNumber(row[@"box_id"]), *status = ZLPNumber(row[@"status"]);
-        if (!box || !status || states[box.stringValue]) return nil;
+        // 箱子 ID 严格 0-7：越界说明响应结构已变/串数据，整轮不采信
+        if (!box || !status || box.longLongValue < 0 || box.longLongValue > 7 ||
+            states[box.stringValue]) return nil;
         states[box.stringValue] = status;
         if (status.longLongValue == 2) [ready addObject:box.stringValue];
         if (status.longLongValue != 3) done = NO;
@@ -293,14 +295,16 @@ static BOOL ZLPStartBridge(NSString *url, NSDictionary *params, ZLPReply reply) 
                       ZLPSetField(model, @"needCommonParams", @YES);
     if (!configured) return NO;
     __block BOOL finished = NO;
-    // bridge/model 需活到回调：静态集合暂存，回调后移除（避免互持成环泄漏）
+    // bridge/model 需活到回调：静态集合暂存，回调/超时/异常后移除（避免互持成环泄漏）。
+    // 集合可能被调用线程与主队列同时访问，一律 @synchronized 保护。
     static NSMutableSet *inflight;
-    if (!inflight) inflight = [NSMutableSet new];
+    static dispatch_once_t inflightOnce;
+    dispatch_once(&inflightOnce, ^{ inflight = [NSMutableSet new]; });
     NSArray *keepAlive = @[bridge, model];
-    [inflight addObject:keepAlive];
+    @synchronized (inflight) { [inflight addObject:keepAlive]; }
     void (^callback)(id) = ^(id result) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [inflight removeObject:keepAlive];
+            @synchronized (inflight) { [inflight removeObject:keepAlive]; }
             if (finished) return;
             finished = YES;
             NSNumber *client = ZLPNumber(ZLPGet(result, @"clientCode"));
@@ -317,9 +321,18 @@ static BOOL ZLPStartBridge(NSString *url, NSDictionary *params, ZLPReply reply) 
     @try {
         ((void (*)(id, SEL, id, id))objc_msgSend)(bridge, NSSelectorFromString(name), model, callback);
     } @catch (__unused NSException *e) {
-        [inflight removeObject:keepAlive];
+        @synchronized (inflight) { [inflight removeObject:keepAlive]; }
         if (!finished) { finished = YES; reply(nil, ZLPError(503, @"直播请求适配异常")); }
+        return YES;
     }
+    // 超时兜底：回调永不回来时移除 inflight 并以失败收尾，不永久占用/泄漏
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @synchronized (inflight) { [inflight removeObject:keepAlive]; }
+        if (finished) return;
+        finished = YES;
+        reply(nil, ZLPError(504, @"直播请求超时"));
+    });
     return YES;
 }
 
@@ -386,8 +399,9 @@ static const NSUInteger ZLPMaxAttempts = 64;
     if (host.presentedViewController) return NO;
     NSString *account = ZLPCurrentAccount();
     if (!account.length || ![account isEqual:self.account]) return NO;
+    // 房间解析失败即暂停，绝不沿用旧 room 继续发请求（可能已串房）
     NSString *room = ZLPRoomID(host);
-    if (room.length && ![room isEqual:self.room]) return NO;
+    if (!room.length || ![room isEqual:self.room]) return NO;
     return YES;
 }
 
@@ -448,9 +462,17 @@ static const NSUInteger ZLPMaxAttempts = 64;
     label.textAlignment = NSTextAlignmentCenter;
     label.clipsToBounds = YES;
     label.layer.cornerRadius = 18;
-    CGSize size = [label sizeThatFits:CGSizeMake(root.bounds.size.width - 40, 36)];
-    label.frame = CGRectMake((root.bounds.size.width - size.width - 32) / 2,
-                             root.bounds.size.height * 0.18, size.width + 32, 36);
+    label.numberOfLines = 1;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    // 宽度 clamp：窄屏/小窗时不越界、不负宽，x 也不为负
+    CGFloat rootWidth = root.bounds.size.width;
+    CGFloat maxLabelWidth = MAX(0, rootWidth - 32);
+    CGSize size = [label sizeThatFits:CGSizeMake(MAX(0, maxLabelWidth - 32), 36)];
+    CGFloat labelWidth = MIN(maxLabelWidth, MAX(0, size.width) + 32);
+    CGFloat labelX = MAX(0, (rootWidth - labelWidth) / 2);
+    CGFloat labelY = MIN(MAX(0, root.bounds.size.height * 0.18),
+                         MAX(0, root.bounds.size.height - 36));
+    label.frame = CGRectMake(labelX, labelY, labelWidth, 36);
     label.alpha = 0;
     [root addSubview:label];
     [UIView animateWithDuration:0.25 animations:^{ label.alpha = 1; } completion:^(__unused BOOL f) {
@@ -698,7 +720,9 @@ static IMP ZLPOrigViewDidAppear, ZLPOrigViewDidDisappear, ZLPOrigDidEnterRoom, Z
 static void ZLPViewDidAppear(id self_, SEL _cmd, BOOL animated) {
     if (ZLPOrigViewDidAppear) ((void (*)(id, SEL, BOOL))ZLPOrigViewDidAppear)(self_, _cmd, animated);
     NSString *room = ZLPRoomID(self_);
+    // 解析失败暂停旧绑定，不沿用旧 room
     if (room.length) [[DKLivePointsRunner shared] bindHost:self_ room:room];
+    else [[DKLivePointsRunner shared] unbindHost:self_];
 }
 static void ZLPViewDidDisappear(id self_, SEL _cmd, BOOL animated) {
     if (ZLPOrigViewDidDisappear) ((void (*)(id, SEL, BOOL))ZLPOrigViewDidDisappear)(self_, _cmd, animated);
@@ -706,39 +730,35 @@ static void ZLPViewDidDisappear(id self_, SEL _cmd, BOOL animated) {
 }
 static void ZLPDidEnterRoom(id self_, SEL _cmd, id room) {
     if (ZLPOrigDidEnterRoom) ((void (*)(id, SEL, id))ZLPOrigDidEnterRoom)(self_, _cmd, room);
-    NSString *roomID = ZLPRoomID(room) ?: ZLPRoomID(self_);
+    // 只认 room 参数的明确 room 字段，解析失败暂停旧绑定，不回落 host 旧 room
+    NSString *roomID = ZLPRoomID(room);
     if (roomID.length) [[DKLivePointsRunner shared] bindHost:self_ room:roomID];
+    else [[DKLivePointsRunner shared] unbindHost:self_];
 }
 static void ZLPRoomDidBecomeActive(id self_, SEL _cmd, id room) {
     if (ZLPOrigRoomDidBecomeActive) ((void (*)(id, SEL, id))ZLPOrigRoomDidBecomeActive)(self_, _cmd, room);
-    NSString *roomID = ZLPRoomID(room) ?: ZLPRoomID(self_);
+    NSString *roomID = ZLPRoomID(room);
     if (roomID.length) [[DKLivePointsRunner shared] bindHost:self_ room:roomID];
-}
-
-static BOOL ZLPInstallOne(NSString *selName, IMP imp, IMP *orig, const char *argType) {
-    if (*orig) return YES;
-    Class cls = NSClassFromString(@"IESLiveAudienceViewController");
-    SEL sel = NSSelectorFromString(selName);
-    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    if (!m || method_getNumberOfArguments(m) != 3) return NO;
-    char ret[8] = {0}, arg[8] = {0};
-    method_getReturnType(m, ret, sizeof(ret));
-    method_getArgumentType(m, 2, arg, sizeof(arg));
-    if (ret[0] != 'v' || !strchr(argType, arg[0])) return NO;
-    DKLAHook(@"IESLiveAudienceViewController", sel, imp, orig);
-    return *orig != NULL;
+    else [[DKLivePointsRunner shared] unbindHost:self_];
 }
 
 static void ZLPInstall(void) {
-    ZLPInstallOne(@"viewDidAppear:", (IMP)ZLPViewDidAppear, &ZLPOrigViewDidAppear, "Bc");
-    ZLPInstallOne(@"viewDidDisappear:", (IMP)ZLPViewDidDisappear, &ZLPOrigViewDidDisappear, "Bc");
-    ZLPInstallOne(@"didEnterRoom:", (IMP)ZLPDidEnterRoom, &ZLPOrigDidEnterRoom, "@");
-    ZLPInstallOne(@"roomDidBecomeActive:", (IMP)ZLPRoomDidBecomeActive, &ZLPOrigRoomDidBecomeActive, "@");
+    // 带签名校验安装（编码按各 hook 函数现有假设写：对象参 @、BOOL 参 B）；
+    // 类未加载静默等重试，签名不符记日志跳过、不回落类方法。
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"viewDidAppear:"),
+                         (IMP)ZLPViewDidAppear, &ZLPOrigViewDidAppear, "v@:B");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"viewDidDisappear:"),
+                         (IMP)ZLPViewDidDisappear, &ZLPOrigViewDidDisappear, "v@:B");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"didEnterRoom:"),
+                         (IMP)ZLPDidEnterRoom, &ZLPOrigDidEnterRoom, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"roomDidBecomeActive:"),
+                         (IMP)ZLPRoomDidBecomeActive, &ZLPOrigRoomDidBecomeActive, "v@:@");
 }
 
 __attribute__((constructor)) static void DKLivePointsInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ZLPInstall();
+        DKLARetryInstallOnLoad(^{ ZLPInstall(); }); // bundle 加载/回前台幂等补装
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                         object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
