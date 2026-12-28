@@ -563,6 +563,10 @@ static NSString *const DKKeyChatTimeLabel = @"DYKillerChatTimeLabel";
 static NSString *const DKKeyLiveViewerCount = @"DYKillerLiveViewerCount";
 // 直播间浮层显示已开播时长。
 static NSString *const DKKeyLiveDuration = @"DYKillerLiveDuration";
+// 直播时长胶囊位置（中心点占 window 宽/高的比例「x,y」，竖屏/横屏各一份）：
+// 内部状态，不是设置项，未注册故不进备份。
+static NSString *const DKKeyLiveDurationPosPortrait = @"DYKillerLiveDurationPosPortrait";
+static NSString *const DKKeyLiveDurationPosLandscape = @"DYKillerLiveDurationPosLandscape";
 // 直播间隐藏进房/关注等横幅提示。
 static NSString *const DKKeyLiveHideEnterNotice = @"DYKillerLiveHideEnterNotice";
 // 直播间隐藏全屏礼物特效。
@@ -613,7 +617,7 @@ static NSString *const DKKeyLiveHideCloseButton = @"DYKillerLiveHideCloseButton"
 static NSString *const DKKeyLivePKBar = @"DYKillerLivePKBar";
 // 红包助手（只抢明确免费无条件红包）。
 static NSString *const DKKeyLiveRedEnvelope = @"DYKillerLiveRedEnvelope";
-// 福袋助手（只参与免费无条件福袋）。
+// 福袋助手（免费参与：无条件/关注主播/评论口令/已是粉丝团成员；花钱的一律跳过）。
 static NSString *const DKKeyLiveLuckyBag = @"DYKillerLiveLuckyBag";
 // 超级福袋助手（只做明确免费任务）。
 static NSString *const DKKeyLiveSuperLucky = @"DYKillerLiveSuperLucky";
