@@ -140,6 +140,11 @@ static NSString *const DKKeyInteractionScale      = @"DYKillerInteractionScale";
 static NSString *const DKKeyAvatarScale            = @"DYKillerAvatarScale";
 static NSString *const DKKeyMusicScale             = @"DYKillerMusicScale";
 static NSString *const DKKeyInteractionDisplay    = @"DYKillerInteractionDisplay";
+// 四个互动按钮各自的显示方式（同上三档）；未设置时沿用上面旧总开关的值。
+static NSString *const DKKeyInteractionLikeDisplay     = @"DYKillerInteractionLikeDisplay";
+static NSString *const DKKeyInteractionCommentDisplay  = @"DYKillerInteractionCommentDisplay";
+static NSString *const DKKeyInteractionFavoriteDisplay = @"DYKillerInteractionFavoriteDisplay";
+static NSString *const DKKeyInteractionShareDisplay    = @"DYKillerInteractionShareDisplay";
 static NSString *const DKKeyAvatarDisplay         = @"DYKillerAvatarDisplay";
 static NSString *const DKKeyMusicDisplay          = @"DYKillerMusicDisplay";
 // 头像外轮廓（直播、限时日常、头像装扮等抖音按外环优先级仲裁的装饰）：0 显示 / 1 隐藏（点击行为不变）/ 2 移除（按无外环处理）。
@@ -526,5 +531,31 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";
+
+#pragma mark - 功能组：私信与主页增强
+
+// 消息防撤回：快照对方消息原文，撤回后仍按原文渲染。
+static NSString *const DKKeyChatRecall = @"DYKillerChatRecall";
+// 聊天页常显对方在线状态。
+static NSString *const DKKeyChatOnlineStatus = @"DYKillerChatOnlineStatus";
+// 聊天页显示对方正在输入状态。
+static NSString *const DKKeyChatTypingStatus = @"DYKillerChatTypingStatus";
+// 私信消息左划引用回复。
+static NSString *const DKKeyChatSwipeQuote = @"DYKillerChatSwipeQuote";
+// 进别人主页不提交访客记录。
+static NSString *const DKKeyProfileVisitNoReport = @"DYKillerProfileVisitNoReport";
+// 自己主页作品页隐藏私密作品。
+static NSString *const DKKeyProfileHidePrivateWorks = @"DYKillerProfileHidePrivateWorks";
+// 左边侧边栏隐藏常用小程序。
+static NSString *const DKKeySideBarHideMiniPrograms = @"DYKillerSideBarHideMiniPrograms";
+// 同城页面隐藏团购。
+static NSString *const DKKeyNearbyHideGroupBuy = @"DYKillerNearbyHideGroupBuy";
+
+#pragma mark - 功能组：直播信息
+
+// 直播间浮层显示真实在线人数。
+static NSString *const DKKeyLiveViewerCount = @"DYKillerLiveViewerCount";
+// 直播间浮层显示已开播时长。
+static NSString *const DKKeyLiveDuration = @"DYKillerLiveDuration";
 
 #endif /* DKKeys_h */
