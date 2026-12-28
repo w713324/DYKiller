@@ -60,6 +60,9 @@ DKFilterConfig DKFilterCurrentConfig(void) {
         next.removeCards = DKFilterReadCardSwitches();
         id raw = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyMinimumLikes];
         DKFilterLikeCount(raw, &next.minimumLikes);
+        raw = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyFilterTimeLimitDays];
+        DKFilterLikeCount(raw, &next.timeLimitDays);
+        if (next.timeLimitDays > 3650) next.timeLimitDays = 3650;
         next.generation = generation;
         os_unfair_lock_lock(&gDKConfigLock);
         BOOL valid = generation == gDKGeneration;
