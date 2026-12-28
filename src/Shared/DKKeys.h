@@ -567,6 +567,8 @@ static NSString *const DKKeyLiveDuration = @"DYKillerLiveDuration";
 // 内部状态，不是设置项，未注册故不进备份。
 static NSString *const DKKeyLiveDurationPosPortrait = @"DYKillerLiveDurationPosPortrait";
 static NSString *const DKKeyLiveDurationPosLandscape = @"DYKillerLiveDurationPosLandscape";
+// 默认直播画质单选（0 自动＝不干预，1 蓝光帧彩，2 蓝光，3 超清，4 高清，5 标清，6 流畅）。
+static NSString *const DKKeyLiveQuality = @"DYKillerLiveQuality";
 // 直播间隐藏进房/关注等横幅提示。
 static NSString *const DKKeyLiveHideEnterNotice = @"DYKillerLiveHideEnterNotice";
 // 直播间隐藏全屏礼物特效。
