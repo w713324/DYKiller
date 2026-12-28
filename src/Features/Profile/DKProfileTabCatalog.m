@@ -95,6 +95,11 @@ static NSArray *DKProfileTabParallelTitles(id helper, NSUInteger count) {
         if ([value isKindOfClass:NSArray.class]) titles = value;
     }
     if (!titles) titles = DKProfileTabIvarArray(helper, "_tabTitles");
+    // assembledTabTitles 是 [标题, 选中标题, 备份标题] 三组子数组，取第一组；
+    // _tabTitles 同样是三组结构。元素是字符串时才是平行数组本身。
+    if (titles.count && [titles.firstObject isKindOfClass:NSArray.class]) {
+        titles = titles.firstObject;
+    }
     return titles.count == count ? titles : nil;
 }
 
