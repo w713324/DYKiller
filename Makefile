@@ -76,14 +76,34 @@ before-package::
 ifneq ($(THEOS_PACKAGE_INSTALL_PREFIX),)
 	@mkdir -p "$(_THEOS_SCHEME_STAGE)"
 endif
+	@# 强制 staging 权限：目录 755、dylib 755、plist 644。递归覆盖整个
+	@# staging，rootful 的 Library/... 与 rootless 已带 var/jb/... 前缀的
+	@# 布局都命中；rootless 前缀由 internal-package 移动时加上，mv 保留模式。
+	@if [ -d "$(THEOS_STAGING_DIR)" ]; then \
+		find "$(THEOS_STAGING_DIR)" -type d -exec chmod 755 {} +; \
+		find "$(THEOS_STAGING_DIR)" -type f -name '*.dylib' -exec chmod 755 {} +; \
+		find "$(THEOS_STAGING_DIR)" -type f -name '*.plist' -exec chmod 644 {} +; \
+	fi
 
 after-package::
 	@mkdir -p packages
 	@DEB=$$(cat "$(_THEOS_LOCAL_DATA_DIR)/last_package" 2>/dev/null || true); \
 	 OUT="packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"; \
-	 if [ -n "$$DEB" ] && [ -f "$$DEB" ]; then mv -f "$$DEB" "$$OUT"; fi
+	 if [ -z "$$DEB" ] || [ ! -f "$$DEB" ]; then \
+		echo "error: deb 未生成（last_package=$$DEB），打包失败" >&2; \
+		exit 1; \
+	 fi; \
+	 mv -f "$$DEB" "$$OUT"; \
+	 if [ ! -f "$$OUT" ]; then \
+		echo "error: deb 移动失败，成品缺失: $$OUT" >&2; \
+		exit 1; \
+	 fi
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/DYKiller.dylib"; \
-		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/DYKiller.dylib; fi; \
+		if [ ! -f "$$DYLIB" ]; then \
+			echo "error: dylib 未生成: $$DYLIB" >&2; \
+			exit 1; \
+		fi; \
+		cp -f "$$DYLIB" packages/DYKiller.dylib; \
 	fi
 	@echo "==> 成品: packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"
