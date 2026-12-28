@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 17:49:11
+// 版本日期: 2026-12-28 18:22:00
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -32,7 +32,9 @@
 // 接口事实借鉴 DYYY（MIT）直播真实人数、DY778（MIT）直播信息模块与 ZDY 直播
 // 数据模块摸到的字段/路径，本文件为独立精简重写，未移植其代码。
 //
-// 胶囊可拖动，位置按比例持久化；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
+// 胶囊可拖动，位置按比例持久化，且非全屏（竖屏）/全屏（横屏）各记一份、
+// 各自固定：旋转进出全屏时切到该模式上次的位置，互不串扰（0.7.7.12 Zhu
+// 反馈）；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
 
 #import <UIKit/UIKit.h>
@@ -45,8 +47,11 @@
 
 static NSString *const DKLIKeyViewerCount = @"DYKillerLiveViewerCount";
 static NSString *const DKLIKeyDuration = @"DYKillerLiveDuration";
+// 非全屏（竖屏）位置沿用旧键（已有拖动位置不丢）；全屏（横屏）单独一份。
 static NSString *const DKLIKeyPosX = @"DYKillerLiveInfoPosX";
 static NSString *const DKLIKeyPosY = @"DYKillerLiveInfoPosY";
+static NSString *const DKLIKeyFullPosX = @"DYKillerLiveInfoFullPosX";
+static NSString *const DKLIKeyFullPosY = @"DYKillerLiveInfoFullPosY";
 
 #pragma mark - 安全读取小工具
 
@@ -294,6 +299,8 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 - (void)activate;
 - (void)deactivate;
 - (void)tick;
+- (void)layoutCapsule;
+@property(nonatomic, readonly) BOOL isFullscreen;
 @end
 
 @implementation DKLILiveInfoState
@@ -365,7 +372,14 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     self.label = label;
 }
 
-// 按文案定尺寸；未拖动过用默认位（顶部居中、避开主播信息区），拖过用持久化比例。
+// 全屏判定：直播间横屏即全屏（宿主宽>高）；竖屏为非全屏。
+- (BOOL)isFullscreen {
+    UIView *root = self.host.viewIfLoaded;
+    return root && root.bounds.size.width > root.bounds.size.height;
+}
+
+// 按文案定尺寸；位置按全屏/非全屏分别固定：该模式拖过用其持久化比例，
+// 没拖过用该模式默认位（顶部居中；竖屏避开主播信息区下移，全屏贴顶）。
 - (void)layoutCapsule {
     UIView *root = self.host.viewIfLoaded;
     if (!root || !self.capsule || self.dragging) return;
@@ -377,16 +391,17 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     CGRect bounds = root.bounds;
     CGFloat maxX = MAX(6, bounds.size.width - size.width - 6);
     CGFloat maxY = MAX(6, bounds.size.height - size.height - 6);
+    BOOL full = [self isFullscreen];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSNumber *px = [defaults objectForKey:DKLIKeyPosX];
-    NSNumber *py = [defaults objectForKey:DKLIKeyPosY];
+    NSNumber *px = [defaults objectForKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
+    NSNumber *py = [defaults objectForKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
     CGFloat x, y;
     if ([px isKindOfClass:NSNumber.class] && [py isKindOfClass:NSNumber.class]) {
         x = 6 + MIN(1, MAX(0, px.doubleValue)) * (maxX - 6);
         y = 6 + MIN(1, MAX(0, py.doubleValue)) * (maxY - 6);
     } else {
         x = (bounds.size.width - size.width) / 2;
-        y = root.safeAreaInsets.top + 56;
+        y = root.safeAreaInsets.top + (full ? 12 : 56);
     }
     x = MIN(maxX, MAX(6, x));
     y = MIN(maxY, MAX(6, y));
@@ -411,9 +426,13 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
         self.dragging = NO;
         CGFloat spanX = MAX(1, root.bounds.size.width - frame.size.width - 12);
         CGFloat spanY = MAX(1, root.bounds.size.height - frame.size.height - 12);
+        // 拖到哪只记当前模式（全屏/非全屏各一份），另一模式位置不受影响。
+        BOOL full = [self isFullscreen];
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        [defaults setDouble:MIN(1, MAX(0, (frame.origin.x - 6) / spanX)) forKey:DKLIKeyPosX];
-        [defaults setDouble:MIN(1, MAX(0, (frame.origin.y - 6) / spanY)) forKey:DKLIKeyPosY];
+        [defaults setDouble:MIN(1, MAX(0, (frame.origin.x - 6) / spanX))
+                     forKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
+        [defaults setDouble:MIN(1, MAX(0, (frame.origin.y - 6) / spanY))
+                     forKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
     }
 }
 
@@ -535,6 +554,7 @@ static DKLILiveInfoState *DKLIState(UIViewController *host, BOOL create) {
 }
 
 static IMP DKLIOrigViewDidAppear, DKLIOrigViewWillDisappear, DKLIOrigDidEnterRoom;
+static IMP DKLIOrigViewDidLayoutSubviews;
 static IMP DKLIOrigRoomDidBecomeActive, DKLIOrigRoomWillResignActive;
 static IMP DKLIOrigRoomWillEnterForeground, DKLIOrigRoomDidEnterBackground;
 static IMP DKLIOrigOnStartLeave, DKLIOrigDidCloseRoom;
@@ -542,6 +562,13 @@ static IMP DKLIOrigOnStartLeave, DKLIOrigDidCloseRoom;
 static void DKLIViewDidAppear(id self_, SEL _cmd, BOOL animated) {
     if (DKLIOrigViewDidAppear) ((void (*)(id, SEL, BOOL))DKLIOrigViewDidAppear)(self_, _cmd, animated);
     [DKLIState(self_, YES) activate];
+}
+// 旋转进出全屏时 bounds 变化即重排胶囊到该模式固定位，不等 1 秒 tick。
+static void DKLIViewDidLayoutSubviews(id self_, SEL _cmd) {
+    if (DKLIOrigViewDidLayoutSubviews)
+        ((void (*)(id, SEL))DKLIOrigViewDidLayoutSubviews)(self_, _cmd);
+    DKLILiveInfoState *state = DKLIState(self_, NO);
+    if (state.active && !state.capsule.hidden) [state layoutCapsule];
 }
 static void DKLIViewWillDisappear(id self_, SEL _cmd, BOOL animated) {
     [DKLIState(self_, NO) deactivate];
@@ -730,6 +757,8 @@ static void DKLIInstall(void) {
                    &DKLIOrigViewDidAppear, "Bc", 1);
     DKLIInstallOne(cls, @"viewWillDisappear:", (IMP)DKLIViewWillDisappear,
                    &DKLIOrigViewWillDisappear, "Bc", 1);
+    DKLIInstallOne(cls, @"viewDidLayoutSubviews", (IMP)DKLIViewDidLayoutSubviews,
+                   &DKLIOrigViewDidLayoutSubviews, "", 0);
     DKLIInstallOne(cls, @"didEnterRoom:", (IMP)DKLIDidEnterRoom,
                    &DKLIOrigDidEnterRoom, "@", 1);
     DKLIInstallOne(cls, @"roomDidBecomeActive:", (IMP)DKLIRoomDidBecomeActive,
