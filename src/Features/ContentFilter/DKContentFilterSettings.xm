@@ -7,14 +7,17 @@
 @interface DKFilterNumberInput : NSObject
 @property (nonatomic, weak) UIAlertController *alert;
 @property (nonatomic, weak) UIAlertAction *confirm;
+@property (nonatomic) long long maximum;
+@property (nonatomic, copy) NSString *hint;
 - (void)changed:(UITextField *)field;
 @end
 @implementation DKFilterNumberInput
 - (void)changed:(UITextField *)field {
-    BOOL valid = DKFilterParseInteger(field.text, NULL);
+    long long value = 0;
+    BOOL valid = DKFilterParseInteger(field.text, &value) && value <= self.maximum;
     self.confirm.enabled = valid;
-    self.alert.message = valid ? @"0 不筛选；设置从后续批次生效。"
-        : @"请输入 0 至 9223372036854775807 的整数。";
+    self.alert.message = valid ? self.hint
+        : [NSString stringWithFormat:@"请输入 0 至 %lld 的整数。", self.maximum];
 }
 @end
 static char kDKFilterNumberInputKey;
@@ -53,6 +56,8 @@ static AWESettingItemModel *DKFilterThresholdItem(void) {
         DKFilterNumberInput *input = [DKFilterNumberInput new];
         input.alert = alert;
         input.confirm = confirm;
+        input.maximum = LLONG_MAX;
+        input.hint = @"0 不筛选；设置从后续批次生效。";
         objc_setAssociatedObject(alert, &kDKFilterNumberInputKey, input, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [alert.textFields.firstObject addTarget:input action:@selector(changed:) forControlEvents:UIControlEventEditingChanged];
         [input changed:alert.textFields.firstObject];
@@ -67,11 +72,61 @@ static AWESettingItemModel *DKFilterThresholdItem(void) {
         @"「低赞过滤」的阈值：首页推荐里点赞数低于该值的作品不再出现；填 0 不筛选，修改从后续批次生效。");
 }
 
+static NSString *DKFilterTimeLimitDetail(long long value) {
+    return value ? [NSString stringWithFormat:@"%lld 天内", value] : @"0（不筛选）";
+}
+
+static AWESettingItemModel *DKFilterTimeLimitItem(void) {
+    long long current = DKFilterCurrentConfig().timeLimitDays;
+    AWESettingItemModel *item = DKMakeAction(DKKeyFilterTimeLimitDays, @"推荐视频时限",
+        DKFilterTimeLimitDetail(current),
+        ^(AWESettingItemModel *item, UIViewController *presenter) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"推荐视频时限"
+            message:@"0 不筛选；建议至少 10 天，设置从后续批次生效。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.keyboardType = UIKeyboardTypeNumberPad;
+            field.text = [NSString stringWithFormat:@"%lld", DKFilterCurrentConfig().timeLimitDays];
+        }];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak AWESettingItemModel *weakItem = item;
+        __weak UIAlertController *weakAlert = alert;
+        UIAlertAction *confirm = [UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+            long long value = 0;
+            if (!DKFilterParseInteger(weakAlert.textFields.firstObject.text, &value) || value > 3650) return;
+            [NSUserDefaults.standardUserDefaults setObject:@(value) forKey:DKKeyFilterTimeLimitDays];
+            DKFilterPreferencesChanged();
+            weakItem.detail = DKFilterTimeLimitDetail(value);
+            DKSettingsReloadCurrentPage();
+        }];
+        [alert addAction:confirm];
+        DKFilterNumberInput *input = [DKFilterNumberInput new];
+        input.alert = alert;
+        input.confirm = confirm;
+        input.maximum = 3650;
+        input.hint = @"0 不筛选；建议至少 10 天，设置从后续批次生效。";
+        objc_setAssociatedObject(alert, &kDKFilterNumberInputKey, input, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [alert.textFields.firstObject addTarget:input action:@selector(changed:) forControlEvents:UIControlEventEditingChanged];
+        [input changed:alert.textFields.firstObject];
+        [presenter presentViewController:alert animated:YES completion:nil];
+    });
+    DKSettingsWithValues(item, @[ [DKSettingsValue integerWithKey:DKKeyFilterTimeLimitDays minimum:0 maximum:3650] ],
+        ^NSString *(NSArray *values, __unused BOOL brief) {
+            return DKFilterTimeLimitDetail(values[0] == NSNull.null ? 0 : [values[0] longLongValue]);
+        });
+    DKSettingsOnChange(item, ^{ DKFilterPreferencesChanged(); });
+    return DKSettingsWithInfo(item,
+        @"首页推荐只显示最近 N 天内发布的作品，超过的作品不进入后续批次；填 0 不筛选。"
+        @"谨慎开启，建议至少 10 天，太小可能刷不出内容。已加载的作品不动，直播与广告不受此项影响，发布时间未知的作品保留。");
+}
+
 %ctor {
     DKSettingsRegister(DKKeyFilterLowLikes, ^AWESettingItemModel *{
         return DKFilterSwitch(DKKeyFilterLowLikes, @"低赞过滤", @"仅首页推荐；点赞数低于阈值的作品不进入后续批次");
     });
     DKSettingsRegister(DKKeyMinimumLikes, ^AWESettingItemModel *{ return DKFilterThresholdItem(); });
+    DKSettingsRegister(DKKeyFilterTimeLimitDays, ^AWESettingItemModel *{ return DKFilterTimeLimitItem(); });
     DKSettingsRegister(DKKeyRemoveRecommendedLive, ^AWESettingItemModel *{
         return DKFilterSwitch(DKKeyRemoveRecommendedLive, @"推荐页移除直播", @"从后续推荐批次移除直播预览");
     });
