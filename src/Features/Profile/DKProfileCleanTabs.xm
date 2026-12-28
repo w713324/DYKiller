@@ -1,6 +1,8 @@
 // DKProfileCleanTabs.xm — 个人主页的分页移除。
-// 在 tabArray 懒构建后按 profileTabType 过滤并回写 _tabArray / _numOfTab（全移时保留原数组），
-// 设置改动走 updateUser:shouldRefreshTab:YES 与 p_updateTabView 重载。
+// 旧路径：tabArray 懒构建后按 profileTabType 过滤并回写 _tabArray / _numOfTab（全移时保留原数组）。
+// 41.7 组装路径：显示数据源是 primaryTabInfos（AWEProfileTabStructModel，身份 tabId），
+// 过滤时同步 assembledTabInfos/Providers/Titles 三组平行缓存，否则标题与分页 VC 错位；
+// 设置改动走 updateUser:shouldRefreshTab:YES（清组装缓存）与 p_updateTabView 重载。
 
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
@@ -14,9 +16,23 @@
 static NSHashTable *gDKProfileTabComponents;
 static NSString *gDKProfileTabLastFilter;
 
+// 分页身份：结构体模型 tabId，旧模型 profileTabType，同一类型空间；取不到返回 NO。
+static BOOL DKProfileTabTypeOf(id tab, NSInteger *outType) {
+    if ([tab respondsToSelector:@selector(tabId)]) {
+        *outType = [(AWEProfileTabStructModel *)tab tabId];
+        return YES;
+    }
+    if ([tab respondsToSelector:@selector(profileTabType)]) {
+        *outType = [(AWEUserProfileTabModel *)tab profileTabType];
+        return YES;
+    }
+    return NO;
+}
+
 static BOOL DKProfileTabRemoved(id tab) {
-    if (![tab respondsToSelector:@selector(profileTabType)]) return NO;
-    return DKPrefBool(DKProfileTabRemoveKey([(AWEUserProfileTabModel *)tab profileTabType]));
+    NSInteger type;
+    if (!DKProfileTabTypeOf(tab, &type)) return NO;
+    return DKPrefBool(DKProfileTabRemoveKey(type));
 }
 
 static BOOL DKProfileTabHelperMine(AWEUserProfileTabHelper *helper) {
@@ -26,10 +42,18 @@ static BOOL DKProfileTabHelperMine(AWEUserProfileTabHelper *helper) {
 static NSString *DKProfileTabTypes(NSArray *tabs) {
     NSMutableArray<NSString *> *types = [NSMutableArray arrayWithCapacity:tabs.count];
     for (id tab in tabs) {
-        [types addObject:[tab respondsToSelector:@selector(profileTabType)]
-            ? [NSString stringWithFormat:@"%ld", (long)[(AWEUserProfileTabModel *)tab profileTabType]] : @"?"];
+        NSInteger type;
+        [types addObject:DKProfileTabTypeOf(tab, &type)
+            ? [NSString stringWithFormat:@"%ld", (long)type] : @"?"];
     }
     return [types componentsJoinedByString:@","];
+}
+
+static void DKProfileTabNoteFilter(NSArray *tabs, NSArray *kept) {
+    if (!NSThread.isMainThread) return;
+    gDKProfileTabLastFilter = [NSString stringWithFormat:@"[%@] → [%@]%@",
+        DKProfileTabTypes(tabs), DKProfileTabTypes(kept),
+        kept.count ? @"" : @"（全部移除，保留原数组）"];
 }
 
 // 把过滤后的数组写回 _tabArray，分页数量写回 _numOfTab；ivar 不存在或类型不符时不写。
@@ -50,13 +74,47 @@ static NSArray *DKProfileTabFilter(AWEUserProfileTabHelper *helper, NSArray *tab
         if (!DKProfileTabRemoved(tab)) [kept addObject:tab];
     }
     if (kept.count == tabs.count) return tabs;
-    if (NSThread.isMainThread) {
-        gDKProfileTabLastFilter = [NSString stringWithFormat:@"[%@] → [%@]%@", DKProfileTabTypes(tabs), DKProfileTabTypes(kept),
-                                   kept.count ? @"" : @"（全部移除，保留原数组）"];
-    }
+    DKProfileTabNoteFilter(tabs, kept);
     if (!kept.count) return tabs;
     NSArray *filtered = [kept copy];
     DKProfileTabStore(helper, filtered);
+    return filtered;
+}
+
+// 组装路径过滤：infos 与 assembledProviders/Titles 平行，过滤后三组缓存一并回写；
+// 全移时保留原数组。缓存长度与 infos 不一致时只回写 infos 本身，不动平行组。
+static NSArray *DKProfileTabFilterInfos(AWEUserProfileTabHelper *helper, NSArray *infos) {
+    NSMutableIndexSet *removed = [NSMutableIndexSet indexSet];
+    [infos enumerateObjectsUsingBlock:^(id info, NSUInteger index, __unused BOOL *stop) {
+        if (DKProfileTabRemoved(info)) [removed addIndex:index];
+    }];
+    if (!removed.count) return infos;
+    NSMutableArray *kept = [infos mutableCopy];
+    [kept removeObjectsAtIndexes:removed];
+    DKProfileTabNoteFilter(infos, kept);
+    if (!kept.count) return infos;
+    NSArray *filtered = [kept copy];
+    if ([helper respondsToSelector:@selector(setAssembledTabInfos:)]) {
+        [helper setAssembledTabInfos:filtered];
+    }
+    if ([helper respondsToSelector:@selector(assembledProviders)] &&
+        [helper respondsToSelector:@selector(setAssembledProviders:)]) {
+        NSArray *providers = [helper assembledProviders];
+        if ([providers isKindOfClass:NSArray.class] && providers.count == infos.count) {
+            NSMutableArray *keptProviders = [providers mutableCopy];
+            [keptProviders removeObjectsAtIndexes:removed];
+            [helper setAssembledProviders:[keptProviders copy]];
+        }
+    }
+    if ([helper respondsToSelector:@selector(assembledTabTitles)] &&
+        [helper respondsToSelector:@selector(setAssembledTabTitles:)]) {
+        NSArray *titles = [helper assembledTabTitles];
+        if ([titles isKindOfClass:NSArray.class] && titles.count == infos.count) {
+            NSMutableArray *keptTitles = [titles mutableCopy];
+            [keptTitles removeObjectsAtIndexes:removed];
+            [helper setAssembledTabTitles:[keptTitles copy]];
+        }
+    }
     return filtered;
 }
 
@@ -79,8 +137,10 @@ NSString *DKProfileCleanTabsStatus(void) {
         gDKProfileTabLastFilter ?: @"未过滤"];
     for (AWEUIOrchestrationHomeComponent *component in gDKProfileTabComponents.allObjects) {
         AWEUserProfileTabHelper *helper = [component respondsToSelector:@selector(tabHelper)] ? [component tabHelper] : nil;
+        NSArray *infos = [helper respondsToSelector:@selector(primaryTabInfos)] ? [helper primaryTabInfos] : nil;
         NSArray *tabs = [helper respondsToSelector:@selector(tabArray)] ? [helper tabArray] : nil;
-        [out appendFormat:@"  当前分页类型=[%@]\n", DKProfileTabTypes(tabs)];
+        [out appendFormat:@"  当前分页类型 infos=[%@] tabArray=[%@]\n",
+            DKProfileTabTypes(infos), DKProfileTabTypes(tabs)];
     }
     [DKProfileTabCatalog() appendStatusTo:out];
     return out;
@@ -95,6 +155,14 @@ NSString *DKProfileCleanTabsStatus(void) {
     return DKProfileTabFilter(self, tabs);
 }
 
+// 41.7 组装路径的显示数据源；旧版本无此方法时 hook 不生效。
+- (NSArray *)primaryTabInfos {
+    NSArray *infos = %orig;
+    if (![infos isKindOfClass:NSArray.class] || !infos.count || !DKProfileTabHelperMine(self)) return infos;
+    DKProfileTabRecordInfos(self, infos);
+    return DKProfileTabFilterInfos(self, infos);
+}
+
 %end
 
 %hook AWEUIOrchestrationHomeComponent
@@ -106,6 +174,11 @@ NSString *DKProfileCleanTabsStatus(void) {
     DKProfileComposeEntryRefresh();
     if (!gDKProfileTabComponents) gDKProfileTabComponents = [NSHashTable weakObjectsHashTable];
     [gDKProfileTabComponents addObject:self];
+    // 打开主页即触发一次收录：组装路径下 tabArray 可能全程不被调用，
+    // 只等显示代码调 primaryTabInfos 时机不稳，这里主动拉一次（过滤也在 hook 内完成）。
+    if ([helper respondsToSelector:@selector(primaryTabInfos)]) {
+        (void)[helper primaryTabInfos];
+    }
 }
 
 %end
