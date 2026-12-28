@@ -1397,9 +1397,27 @@
 @property (nonatomic, assign) NSInteger profileTabType;
 @end
 
+// 41.7 组装路径的分页结构体模型：tabId 与 profileTabType 同一类型空间，
+// name/tabShowName 为服务端原名（特效等非人人有的分页也走这里）。
+@interface AWEProfileTabStructModel : NSObject
+@property (nonatomic, assign) NSInteger tabId;
+@property (nonatomic, copy, nullable) NSString *name;
+@property (nonatomic, copy, nullable) NSString *tabShowName;
+@end
+
 // 分页数据：tabArray 懒构建并缓存（同时写 _numOfTab），tabTitles 由它生成，updateUser:shouldRefreshTab:YES 清空缓存。
+// 41.7 起显示走 primaryTabInfos 组装路径（能力开关开启时）：assembledTabInfos/Providers/Titles
+// 三组平行缓存，tabTitles/displayedTabTypes/tabTypeAtIndex: 都以它为准，tabArray 不再是显示数据源；
+// updateUser:shouldRefreshTab:YES 会 p_invalidateTabAssembly 清掉三组缓存，下次 primaryTabInfos 重组装。
 @interface AWEUserProfileTabHelper : NSObject
 - (NSArray<AWEUserProfileTabModel *> *)tabArray;
+- (nullable NSArray<AWEProfileTabStructModel *> *)primaryTabInfos;
+- (nullable NSArray *)assembledTabInfos;
+- (void)setAssembledTabInfos:(nullable NSArray *)infos;
+- (nullable NSArray *)assembledProviders;
+- (void)setAssembledProviders:(nullable NSArray *)providers;
+- (nullable NSArray *)assembledTabTitles;
+- (void)setAssembledTabTitles:(nullable NSArray *)titles;
 - (BOOL)p_isCurrentUser;
 - (id)user;
 - (void)updateUser:(id)user shouldRefreshTab:(BOOL)shouldRefreshTab;
