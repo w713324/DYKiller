@@ -1,24 +1,34 @@
 // DKLiveInfo.m — 直播间浮层：真实在线人数 + 已开播时长（基线抖音 41.7.0）。
 //
 // 开关（NSUserDefaults，默认关，设置界面由主代理集成）：
-//   DYKillerLiveViewerCount  显示真实在线人数（精确值，非约数）
+//   DYKillerLiveViewerCount  显示真实在线人数（精确值，非约数）：胶囊显示 +
+//                            原生右上角人数位同步换成精确值（见下 DYYY 口径）
 //   DYKillerLiveDuration     显示已开播时长（本地计时，实时走字）
 // 两开关独立控制各自文案段，都关不显示胶囊。
 //
-// 数据来源（类/方法均已在 audit-41.7/classes.json 核实存在）：
-//   本地优先：IESLiveAudienceViewController.roomModel（AWELiveRoomModel）的
-//     userCount / startTime / createTime 字段，进房即有、零请求；
-//   原生通道兜底/刷新：AWENetworkService +getWithURLString:params:timeout:completion:
-//     拉 /webcast/room/info/（host 经 IESLiveHTTPClientWrapper +getCurrentHostURL
-//     取并白名单校验），取 data.user_count（或 data.stats.user_count）与
-//     data.create_time。只走抖音原生网络层（自带登录态签名），不自建 web 通道、
-//     不带 cookie 出境。人数开着时每 5 秒刷新一次（单飞、仅前台可见时）；
-//     本地模型值若被推送更新（值发生变化），以变化时刻为准与网络值比新旧，
-//     显示较新的一方——模型若只是进房快照，网络值自然接管。
+// 人数数据来源（类/方法均已在 audit-41.7/classes.json 核实存在），按可信度排序：
+//   1. 原生 trueValue（DYYY「直播真实人数」口径）：hook
+//      IESLiveUserSeqlistFragment
+//      -refreshVerticalUserCount:horizontalUserCount:trueValue:——抖音把已格式化
+//      的约数串（如「1.2万」）与真实整数 trueValue 一起传进来、界面只显示约数串；
+//      开关开时把两个展示串换成 trueValue 精确值（原生位直接显示真值），同时
+//      按房间 ID 记下 trueValue 供胶囊用。这是 IM 推送的本房真值，最可信。
+//   2. 原生通道兜底/刷新：AWENetworkService +getWithURLString:params:timeout:completion:
+//      拉 /webcast/room/info/（host 经 IESLiveHTTPClientWrapper +getCurrentHostURL
+//      取并白名单校验），取 data.user_count（或 data.stats.user_count）与
+//      data.create_time。只走抖音原生网络层（自带登录态签名），不自建 web 通道、
+//      不带 cookie 出境。trueValue 新鲜（10 秒内）时不发人数请求；否则每 5 秒
+//      刷新一次（单飞、仅前台可见时）。
+//   3. 本地模型（仅进房首帧/网络失败时垫底，永不覆盖 1/2）：
+//      IESLiveAudienceViewController.roomModel（AWELiveRoomModel）按 DY778
+//      在线人数优先序取 onlineCountByIM（rawRoom 上）> userCount > user_count；
+//      stats.userCountStr 是约数文案（「1.2万」），故意不用。本地 userCount 可能
+//      是进房快照甚至展示口径，故不与网络/trueValue 比新旧——旧版按变化时刻
+//      仲裁会让被推送更新的本地约数长期压过网络真值，已改掉。
 //   时长：本地 startTime/createTime 优先，缺失时用接口 create_time 补，之后本地走字。
 //
-// 接口事实借鉴 DY778（MIT）直播信息模块与 ZDY 直播数据模块摸到的字段/路径，
-// 本文件为独立精简重写，未移植其代码。
+// 接口事实借鉴 DYYY（MIT）直播真实人数、DY778（MIT）直播信息模块与 ZDY 直播
+// 数据模块摸到的字段/路径，本文件为独立精简重写，未移植其代码。
 //
 // 胶囊可拖动，位置按比例持久化；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
@@ -128,7 +138,8 @@ static id DKLIResolveRoom(id obj, NSUInteger depth, NSHashTable *seen, NSUIntege
         if (rid) break;
     }
     if (rid) {
-        BOOL rich = DKLIDigits(DKLIGet(obj, @"userCount")).length ||
+        BOOL rich = DKLIDigits(DKLIGet(obj, @"onlineCountByIM")).length ||
+                    DKLIDigits(DKLIGet(obj, @"userCount")).length ||
                     DKLIDigits(DKLIGet(obj, @"user_count")).length ||
                     DKLITimestamp(DKLIGet(obj, @"startTime")) > 0 ||
                     DKLITimestamp(DKLIGet(obj, @"createTime")) > 0;
@@ -137,7 +148,8 @@ static id DKLIResolveRoom(id obj, NSUInteger depth, NSHashTable *seen, NSUIntege
     }
     for (NSString *key in @[@"roomModel", @"room", @"currentRoom", @"rawRoom",
                             @"rawHTSLiveRoomModel", @"liveRoom", @"roomInfo",
-                            @"roomGuarder", @"roomAisle", @"roomConfig", @"originRoom"]) {
+                            @"roomGuarder", @"roomAisle", @"roomConfig", @"originRoom",
+                            @"store"]) {
         id child = DKLIGet(obj, key);
         if (!child || child == obj) continue;
         id hit = DKLIResolveRoom(child, depth + 1, seen, budget, roomIDOut, fallback, fallbackID);
@@ -157,12 +169,22 @@ static id DKLIRoomModel(UIViewController *host, NSString **roomIDOut) {
     return nil;
 }
 
-// 本地模型人数：userCount / user_count（stats.userCountStr 是约数文案，故意不用）。
+// 本地模型人数（DY778 优先序）：onlineCountByIM（IM 实时真值，在 rawRoom
+// 即 HTSLiveRoom 上）> userCount > user_count。stats.userCountStr 是约数
+// 文案（「1.2万」），故意不用。仅作垫底，永不覆盖 trueValue / 网络真值。
 static NSString *DKLILocalCount(id model) {
-    NSString *c = DKLIDigits(DKLIGet(model, @"userCount"));
+    NSString *c = DKLIDigits(DKLIGet(model, @"onlineCountByIM"));
+    if (!c.length) c = DKLIDigits(DKLIGet(DKLIGet(model, @"rawRoom"), @"onlineCountByIM"));
+    if (!c.length) c = DKLIDigits(DKLIGet(model, @"userCount"));
     if (!c.length) c = DKLIDigits(DKLIGet(model, @"user_count"));
     return c;
 }
+
+// 原生 trueValue 最新一次捕获（DYYY 口径 hook 写入，见文件尾）：
+// 按房间 ID 作用域，胶囊只认同房的值，防上下滑切房串房。
+static NSString *DKLITrueCount;
+static NSString *DKLITrueRoomID;
+static NSTimeInterval DKLITrueAt;
 
 // 本地开播时间：startTime 优先，其次 liveStartTime / createTime（及下划线版）。
 static NSTimeInterval DKLILocalStart(id model) {
@@ -414,7 +436,11 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
 
 - (void)maybeFetch {
     if (self.fetching || !self.roomID.length) return;
-    BOOL wantCount = DKPrefBool(DKLIKeyViewerCount);
+    // 本房 trueValue 10 秒内有更新时人数已是真值，不发网络请求（DYYY 零网络口径）；
+    // hook 未触发（类/方法变化）或推送停滞时，网络通道自动接管兜底。
+    BOOL trueFresh = DKLITrueCount.length && [DKLITrueRoomID isEqual:self.roomID] &&
+                     NSDate.date.timeIntervalSince1970 - DKLITrueAt < 10;
+    BOOL wantCount = DKPrefBool(DKLIKeyViewerCount) && !trueFresh;
     BOOL wantStart = DKPrefBool(DKLIKeyDuration) && self.startTime <= 0;
     if (!wantCount && !wantStart) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -479,11 +505,20 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (showCount) {
+        // 可信度仲裁：本房 trueValue > 网络 user_count > 本地模型。
+        // trueValue 与网络同为真值，两者比新旧（trueValue 停滞超 20 秒且网络
+        // 更新时让网络接管）；本地值可能是快照/展示口径，永不覆盖前两者。
         NSString *count = nil;
-        if (self.localCount.length && self.netCount.length)
-            count = self.localCountAt >= self.netCountAt ? self.localCount : self.netCount;
+        BOOL trueHere = DKLITrueCount.length && [DKLITrueRoomID isEqual:rid];
+        if (trueHere && (!self.netCount.length || DKLITrueAt >= self.netCountAt ||
+                         now - DKLITrueAt <= 20))
+            count = DKLITrueCount;
+        else if (self.netCount.length)
+            count = self.netCount;
+        else if (trueHere)
+            count = DKLITrueCount;
         else
-            count = self.localCount.length ? self.localCount : self.netCount;
+            count = self.localCount;
         [parts addObject:count.length
             ? [NSString stringWithFormat:@"在线 %@", DKLIGrouped(count)]
             : @"在线 —"];
@@ -611,7 +646,67 @@ static BOOL DKLIInstallOne(Class cls, NSString *selName, IMP imp, IMP *orig,
     return *orig != NULL;
 }
 
+#pragma mark - 原生真实人数（DYYY 口径：trueValue 替换约数展示串）
+
+static IMP DKLIOrigRefreshUserCount;
+
+static void DKLIRefreshUserCount(id self_, SEL _cmd, id vertical, id horizontal,
+                                 NSInteger trueValue) {
+    if (trueValue > 0 && DKPrefBool(DKLIKeyViewerCount)) {
+        NSString *real = [NSString stringWithFormat:@"%ld", (long)trueValue];
+        // 按房间记下真值供胶囊用；解析不到房间 ID 时只换原生展示串，
+        // 胶囊不认无作用域的值，防切房串房。
+        NSString *rid = nil;
+        DKLIRoomModel((UIViewController *)self_, &rid);
+        if (rid.length) {
+            DKLITrueCount = real;
+            DKLITrueRoomID = rid;
+            DKLITrueAt = NSDate.date.timeIntervalSince1970;
+        }
+        if (DKLIOrigRefreshUserCount)
+            ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
+                self_, _cmd, real, real, trueValue);
+        return;
+    }
+    if (DKLIOrigRefreshUserCount)
+        ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
+            self_, _cmd, vertical, horizontal, trueValue);
+}
+
+// 签名须为 v@:@@q（41.7 转储核实类/方法存在）；不符则不装，
+// 人数自动退回网络 /webcast/room/info/ + 本地模型垫底。
+static void DKLIInstallRealCount(void) {
+    if (DKLIOrigRefreshUserCount) return;
+    Class cls = NSClassFromString(@"IESLiveUserSeqlistFragment");
+    if (!cls) return;
+    SEL sel = NSSelectorFromString(
+        @"refreshVerticalUserCount:horizontalUserCount:trueValue:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m || method_getNumberOfArguments(m) != 5) return;
+    char type[8] = {0};
+    method_getReturnType(m, type, sizeof(type));
+    if (type[0] != 'v') return;
+    method_getArgumentType(m, 2, type, sizeof(type));
+    if (type[0] != '@') return;
+    method_getArgumentType(m, 3, type, sizeof(type));
+    if (type[0] != '@') return;
+    method_getArgumentType(m, 4, type, sizeof(type));
+    if (!strchr("qQlL", type[0])) return;
+    IMP current = method_getImplementation(m);
+    Class superCls = class_getSuperclass(cls);
+    Method superM = superCls ? class_getInstanceMethod(superCls, sel) : NULL;
+    if (superM && method_getImplementation(superM) == current) {
+        if (!class_addMethod(cls, sel, (IMP)DKLIRefreshUserCount,
+                             method_getTypeEncoding(m))) return;
+        DKLIOrigRefreshUserCount = current;
+    } else {
+        DKLIOrigRefreshUserCount = method_setImplementation(
+            m, (IMP)DKLIRefreshUserCount);
+    }
+}
+
 static void DKLIInstall(void) {
+    DKLIInstallRealCount();
     Class cls = NSClassFromString(@"IESLiveAudienceViewController");
     if (!cls) return;
     DKLIInstallOne(cls, @"viewDidAppear:", (IMP)DKLIViewDidAppear,
