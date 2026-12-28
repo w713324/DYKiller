@@ -401,9 +401,11 @@ static void ZREOpenAndClaim(id model, NSString *box) {
 
     __block NSUInteger polls = 0;
     __block BOOL finished = NO;
+    __block void (^poll)(void);
     void (^finish)(NSString *) = ^(NSString *why) {
         if (finished) return;
         finished = YES;
+        poll = nil; // 断开 poll 自引用（此前 poll 从未赋值，轮询永不执行）
         NSLog(@"[DYKiller LiveAssist] 红包 %@ %@", box, why);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -415,8 +417,6 @@ static void ZREOpenAndClaim(id model, NSString *box) {
             ZREScheduleDrive();
         });
     };
-    __block void (^poll)(void);
-    __block __weak void (^weakPoll)(void);
     poll = ^{
         if (finished) return;
         if (!DKPrefBool(@"DYKillerLiveRedEnvelope") ||
@@ -451,17 +451,17 @@ static void ZREOpenAndClaim(id model, NSString *box) {
                     else if ([state isEqualToString:@"submitted"]) finish(@"Web 面板显示已抢/已结束");
                     else if (polls >= 14) finish(@"面板未找到唯一免费抢目标，跳过");
                     else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                                        dispatch_get_main_queue(), weakPoll);
+                                        dispatch_get_main_queue(), poll);
                 });
                 return;
             }
         }
         if (++polls > 14) { finish(@"面板超时未就绪，跳过"); return; }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), weakPoll);
+                       dispatch_get_main_queue(), poll);
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), weakPoll);
+                   dispatch_get_main_queue(), poll);
 }
 
 static void ZREDrive(void) {
