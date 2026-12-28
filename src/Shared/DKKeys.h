@@ -553,7 +553,9 @@ static NSString *const DKKeyNearbyHideGroupBuy = @"DYKillerNearbyHideGroupBuy";
 
 #pragma mark - 功能组：直播信息
 
-// 直播间浮层显示真实在线人数。
+// 私聊消息气泡旁显示时间标签。
+static NSString *const DKKeyChatTimeLabel = @"DYKillerChatTimeLabel";
+// 直播间原生人数位原地显示真实在线人数（精确值，不另加浮层）。
 static NSString *const DKKeyLiveViewerCount = @"DYKillerLiveViewerCount";
 // 直播间浮层显示已开播时长。
 static NSString *const DKKeyLiveDuration = @"DYKillerLiveDuration";
@@ -571,5 +573,55 @@ static NSString *const DKKeyLiveHideDanmaku = @"DYKillerLiveHideDanmaku";
 static NSString *const DKKeyLiveHideBottomBar = @"DYKillerLiveHideBottomBar";
 // 直播间隐藏顶部主播信息栏。
 static NSString *const DKKeyLiveHideAnchorInfo = @"DYKillerLiveHideAnchorInfo";
+// 直播间隐藏热榜/人气榜入口。
+static NSString *const DKKeyLiveHideRankEntrance = @"DYKillerLiveHideRankEntrance";
+// 直播间隐藏红包/福袋悬浮入口。
+static NSString *const DKKeyLiveHideWelfareEntrance = @"DYKillerLiveHideWelfareEntrance";
+// 直播间隐藏点歌指示。
+static NSString *const DKKeyLiveHideKTVSong = @"DYKillerLiveHideKTVSong";
+// 直播间隐藏商品推广卡片与活动横幅。
+static NSString *const DKKeyLiveHideGoods = @"DYKillerLiveHideGoods";
+// 直播间隐藏「大家在说」热词。
+static NSString *const DKKeyLiveHideHotMessage = @"DYKillerLiveHideHotMessage";
+// 直播间隐藏文字贴纸与预约直播面板。
+static NSString *const DKKeyLiveHideSticker = @"DYKillerLiveHideSticker";
+// 直播间隐藏礼物挑战列表。
+static NSString *const DKKeyLiveHideGiftChallenge = @"DYKillerLiveHideGiftChallenge";
+// 直播间隐藏会员/特殊进场特效。
+static NSString *const DKKeyLiveHideEnterEffect = @"DYKillerLiveHideEnterEffect";
+// 直播间隐藏流量提醒弹窗。
+static NSString *const DKKeyLiveHideCellularAlert = @"DYKillerLiveHideCellularAlert";
+// 隐藏直播广场入口。
+static NSString *const DKKeyLiveHideLivePlayground = @"DYKillerLiveHideLivePlayground";
+// 隐藏直播发现/回访控件。
+static NSString *const DKKeyLiveHideLiveDiscovery = @"DYKillerLiveHideLiveDiscovery";
+// 隐藏直播卡片进入直播提示。
+static NSString *const DKKeyLiveHideEnterLiveTip = @"DYKillerLiveHideEnterLiveTip";
+// 直播间隐藏退出清屏按钮。
+static NSString *const DKKeyLiveHideClearButton = @"DYKillerLiveHideClearButton";
+// 直播间隐藏投屏按钮。
+static NSString *const DKKeyLiveHideMirrorButton = @"DYKillerLiveHideMirrorButton";
+// 直播间隐藏横屏按钮。
+static NSString *const DKKeyLiveHideFullscreenButton = @"DYKillerLiveHideFullscreenButton";
+// 直播间隐藏关闭按钮。
+static NSString *const DKKeyLiveHideCloseButton = @"DYKillerLiveHideCloseButton";
+// 直播间数据面板入口。
+static NSString *const DKKeyLiveData = @"DYKillerLiveData";
+// PK 进度条精确比分。
+static NSString *const DKKeyLivePKBar = @"DYKillerLivePKBar";
+// 红包助手（只抢明确免费无条件红包）。
+static NSString *const DKKeyLiveRedEnvelope = @"DYKillerLiveRedEnvelope";
+// 福袋助手（只参与免费无条件福袋）。
+static NSString *const DKKeyLiveLuckyBag = @"DYKillerLiveLuckyBag";
+// 超级福袋助手（只做明确免费任务）。
+static NSString *const DKKeyLiveSuperLucky = @"DYKillerLiveSuperLucky";
+// 直播自动领积分/领奖。
+static NSString *const DKKeyLivePoints = @"DYKillerLivePoints";
+// 默认直播画质单选下标（0=自动）。
+static NSString *const DKKeyLiveQuality = @"DYKillerLiveQuality";
+// 禁止直播卡片自动进入直播间。
+static NSString *const DKKeyLiveDisableAutoEnter = @"DYKillerLiveDisableAutoEnter";
+// 禁用直播 PCDN。
+static NSString *const DKKeyLiveDisablePCDN = @"DYKillerLiveDisablePCDN";
 
 #endif /* DKKeys_h */
