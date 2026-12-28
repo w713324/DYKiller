@@ -159,7 +159,6 @@ static void DKCEcancelNetworkCompletion(id completion) {
 
 static id (*DKCEorigNetPost)(id, SEL, id, id, id);       // postWithURLString:params:completion:
 static id (*DKCEorigNetGet)(id, SEL, id, id, id);        // getWithURLString:params:completion:
-static id (*DKCEorigNetPostStr)(id, SEL, id, id, id);    // postWithURLStr:parameters:completion:
 static id DKCEgenericNet3Hook(id owner, SEL selector, id url, id params, id completion,
                               id (*original)(id, SEL, id, id, id)) {
     if (DKCEshouldBlockURL(url)) { DKCEcancelNetworkCompletion(completion); return nil; }
@@ -171,8 +170,12 @@ static id DKCEnetPostHook(id owner, SEL selector, id url, id params, id completi
 static id DKCEnetGetHook(id owner, SEL selector, id url, id params, id completion) {
     return DKCEgenericNet3Hook(owner, selector, url, params, completion, DKCEorigNetGet);
 }
-static id DKCEnetPostStrHook(id owner, SEL selector, id url, id params, id completion) {
-    return DKCEgenericNet3Hook(owner, selector, url, params, completion, DKCEorigNetPostStr);
+// postWithURLStr:parameters:completion: 实际签名 v40@0:8@16@24@?32，
+// 是 void 返回，不能与上面两个 id 返回的共用 generic hook。
+static void (*DKCEorigNetPostStr)(id, SEL, id, id, id);
+static void DKCEnetPostStrHook(id owner, SEL selector, id url, id params, id completion) {
+    if (DKCEshouldBlockURL(url)) { DKCEcancelNetworkCompletion(completion); return; }
+    DKCEorigNetPostStr(owner, selector, url, params, completion);
 }
 
 static id (*DKCEorigNetPostHeaders)(id, SEL, id, id, id, id);
@@ -246,7 +249,7 @@ static void DKCEinstallVisitNoReport(void) {
     ok &= DKCEHook(network, NSSelectorFromString(@"getWithURLString:params:completion:"),
                    (IMP)DKCEnetGetHook, (IMP *)&DKCEorigNetGet, "@@:@@@?");
     ok &= DKCEHook(network, NSSelectorFromString(@"postWithURLStr:parameters:completion:"),
-                   (IMP)DKCEnetPostStrHook, (IMP *)&DKCEorigNetPostStr, "@@:@@@?");
+                   (IMP)DKCEnetPostStrHook, (IMP *)&DKCEorigNetPostStr, "v@:@@@?");
     ok &= DKCEHook(network, NSSelectorFromString(@"postWithURLString:params:headers:completion:"),
                    (IMP)DKCEnetPostHeadersHook, (IMP *)&DKCEorigNetPostHeaders, "@@:@@@@?");
     ok &= DKCEHook(network, NSSelectorFromString(@"getWithURLString:params:headers:completion:"),
