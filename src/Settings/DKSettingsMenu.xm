@@ -3,6 +3,7 @@
 #import "DKSettingsInternal.h"
 #import "DKSettingsLayout.h"
 #import "DKKeys.h"
+#import "DKGlassGuard.h"
 #import "DKSearchOverlay.h"
 #import "DKSearchReveal.h"
 #import <objc/runtime.h>
@@ -33,6 +34,8 @@ static NSMutableDictionary<NSString *, DKSettingItemBuilder> *DKBuilderRegistry(
 
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {
     if (!key.length || !builder) return;
+    // 无液态玻璃版：受玻璃守卫的设置项不登记，避免残留到「未归类」。
+    if (!DKGlassOSAvailable() && DKGlassIsGatedKey(key)) return;
     NSMutableDictionary *registry = DKBuilderRegistry();
     if (registry[key]) {
         NSLog(@"[DYKiller] 设置键重复登记，保留首个：%@", key);
@@ -285,9 +288,7 @@ static AWESettingItemModel *DKMakeLinkEntry(DKSettingsLink *spec) {
     item.cellTappedBlock = ^{
         UIViewController *presenter = DKSettingsCurrentPage();
         if (!presenter) return;
-        switch (spec.action) {
-            case DKSettingsLinkAuthor: DKSettingsShowAuthorCard(presenter.view); break;
-        }
+        (void)spec.action; // 作者信息入口已移除，无自定义动作
     };
     return item;
 }
