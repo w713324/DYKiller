@@ -69,7 +69,7 @@ static AWESettingItemModel *DKFilterThresholdItem(void) {
         });
     DKSettingsOnChange(threshold, ^{ DKFilterPreferencesChanged(); });
     return DKSettingsWithInfo(threshold,
-        @"「低赞过滤」的阈值：首页推荐里点赞数低于该值的作品不再出现；填 0 不筛选，修改从后续批次生效。");
+        @"「低赞过滤」的阈值：首页推荐里点赞数低于该值的作品不再出现；默认 0 不筛选，填大于 0 才生效，修改从后续批次生效。");
 }
 
 static NSString *DKFilterTimeLimitDetail(long long value) {
@@ -123,7 +123,8 @@ static AWESettingItemModel *DKFilterTimeLimitItem(void) {
 
 %ctor {
     DKSettingsRegister(DKKeyFilterLowLikes, ^AWESettingItemModel *{
-        return DKFilterSwitch(DKKeyFilterLowLikes, @"低赞过滤", @"仅首页推荐；点赞数低于阈值的作品不进入后续批次");
+        return DKFilterSwitch(DKKeyFilterLowLikes, @"低赞过滤",
+            @"仅首页推荐；默认阈值 0 不筛选，需在「最低点赞数」设置大于 0 后，低于阈值的作品不进入后续批次");
     });
     DKSettingsRegister(DKKeyMinimumLikes, ^AWESettingItemModel *{ return DKFilterThresholdItem(); });
     DKSettingsRegister(DKKeyFilterTimeLimitDays, ^AWESettingItemModel *{ return DKFilterTimeLimitItem(); });
