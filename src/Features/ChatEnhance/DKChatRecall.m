@@ -1,9 +1,10 @@
 // DKChatRecall.m — 消息防撤回（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 19:20:00
+// 版本日期: 2026-12-28 19:30:00
 //
 // 做法：对方消息的 content 原文在写入/渲染路径上顺手快照（内存 + 落盘），
 // 撤回后把原文还回去并让展示层按正常消息渲染。只快照对方消息，自己发的
-// 撤回照常消失；不含存档 UI / 通知 / 气泡标记（保持无标记）。
+// 撤回照常消失；气泡无标记，实时撤回时弹一条提醒（带原文预览），
+// 翻历史记录发现的已撤回消息不提醒，防刷屏。
 //
 // 2026-12-28 真机无效根因（41.7.0 AwemeCore 反汇编核实）：
 // 1. 展示层撤回判定不看 TIMXOMessage.recalled / content 占位，只看
@@ -60,6 +61,7 @@
 // 副本，底层字典与服务端状态不动）。
 
 #import "DKChatEnhanceCore.h"
+#import "DKPrompt.h"
 #import "DKUtils.h"
 
 static BOOL DKCErecallEnabled(void) { return DKPrefBool(DKCEKeyChatRecall); }
@@ -299,6 +301,9 @@ static void DKCEsnapshot(id message, id content) {
     if (existing && existing[@"captured"] &&
         [existing[@"lastPtr"] unsignedLongLongValue] == (unsigned long long)(uintptr_t)content &&
         [existing[@"persistedKeys"] count] > 0) {
+        @synchronized (existing) {
+            if (!existing[@"aliveSince"]) existing[@"aliveSince"] = @([NSDate date].timeIntervalSince1970);
+        }
         return;
     }
     if (DKCEmessageIsOwn(message)) return;
@@ -310,6 +315,7 @@ static void DKCEsnapshot(id message, id content) {
     NSArray<NSString *> *missing = nil;
     BOOL capturedChanged = NO;
     @synchronized (state) {
+        if (!state[@"aliveSince"]) state[@"aliveSince"] = @([NSDate date].timeIntervalSince1970);
         if (![state[@"captured"] isEqual:copy]) {
             state[@"captured"] = copy;
             capturedChanged = YES;
@@ -357,6 +363,47 @@ static NSDictionary *DKCErecoverableContent(id message) {
         @synchronized (state) { state[@"captured"] = stored; }
     }
     return stored;
+}
+
+#pragma mark - 撤回提醒
+
+// 只在实时撤回的写入口调用（setSyncedExt:/setRecalled:/占位 content 等），
+// 读拦截/VM 观察发现的历史已撤回不走这里。另要求本会话内见过它活着，
+// 且不是刚从历史记录载入的（alive 太短且消息本身不新 = 历史载入）。
+static void DKCEtryNotifyRecall(id message) {
+    if (!DKCErecallEnabled() || DKCEmessageIsOwn(message)) return;
+    NSMutableDictionary *state = DKCEstate(message, NO);
+    if (!state) return;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    @synchronized (state) {
+        if ([state[@"notified"] boolValue] || !state[@"aliveSince"]) return;
+        state[@"notified"] = @YES; // 只评估一次，防多入口重复弹
+        NSTimeInterval aliveFor = now - [state[@"aliveSince"] doubleValue];
+        NSTimeInterval created = 0;
+        id raw = DKCERead(message, @"createdAt") ?: DKCERead(message, @"serverCreatedAt");
+        if ([raw isKindOfClass:NSDate.class]) created = [raw timeIntervalSince1970];
+        else if ([raw isKindOfClass:NSNumber.class]) {
+            created = [raw doubleValue];
+            if (created > 1e12) created /= 1000.0; // 毫秒
+        }
+        BOOL freshMessage = created > 0 && now - created < 600;
+        if (aliveFor < 1.5 && !freshMessage) return; // 历史载入，不提醒
+    }
+    NSDictionary *content = DKCErecoverableContent(message);
+    if (!content) return; // 无原文可保留时原生撤回提示本就可见，不重复提醒
+    NSString *preview = nil;
+    id text = content[@"text"];
+    if ([text isKindOfClass:NSString.class] && [text length]) {
+        preview = [text length] > 40 ? [[text substringToIndex:40] stringByAppendingString:@"…"] : text;
+    }
+    DKPromptContent *prompt = [DKPromptContent new];
+    prompt.icon = [UIImage systemImageNamed:@"arrow.uturn.backward.circle"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13.0
+                                                                          weight:UIImageSymbolWeightSemibold]];
+    prompt.title = @"对方撤回了一条消息";
+    prompt.subtitle = preview ?: @"原文已保留";
+    prompt.tone = DKPromptToneWarning;
+    DKPromptPostResult(prompt, nil, @"chat_recall");
 }
 
 #pragma mark - Hooks（TIMXOMessage）
@@ -426,6 +473,7 @@ static void DKCEsetContentHook(id message, SEL selector, id content) {
         } else if (DKCEcontentIsPlaceholder(content)) {
             DKCEsnapshot(message, DKCErawContent(message)); // 覆盖前抢救当前原文
             DKCEmarkRecalled(message);
+            DKCEtryNotifyRecall(message);
         }
     }
     DKCEorigSetContent(message, selector, content);
@@ -444,6 +492,7 @@ static void DKCEsetRecalledHook(id message, SEL selector, BOOL recalled) {
         // 翻转前先把当前原文快照下来（此刻 content 可能还没被占位覆盖）。
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
+        DKCEtryNotifyRecall(message);
     }
     DKCEorigSetRecalled(message, selector, recalled);
 }
@@ -452,6 +501,7 @@ static void DKCEsetRecalledContentHook(id message, SEL selector, id content) {
     if (DKCErecallEnabled()) {
         if (DKCEcontentAvailable(content)) DKCEsnapshot(message, content); // 服务端给的撤回前原文
         DKCEmarkRecalled(message);
+        DKCEtryNotifyRecall(message);
     }
     DKCEorigSetRecalledContent(message, selector, content);
 }
@@ -484,6 +534,7 @@ static void DKCEsetSyncedExtHook(id message, SEL selector, id ext) {
         // 最早的撤回信号：此刻 content 还是原文，先快照再让它写入。
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
+        DKCEtryNotifyRecall(message);
     }
     DKCEorigSetSyncedExt(message, selector, ext);
 }
@@ -504,6 +555,7 @@ static void DKCEsetSyncedExtInternalHook(id message, SEL selector, id ext) {
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
+        DKCEtryNotifyRecall(message);
     }
     DKCEorigSetSyncedExtInternal(message, selector, ext);
 }
@@ -511,6 +563,7 @@ static void DKCEupdateSyncedExtHook(id message, SEL selector, id ext) {
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
+        DKCEtryNotifyRecall(message);
     }
     DKCEorigUpdateSyncedExt(message, selector, ext);
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) DKCEobserve(message);
@@ -682,6 +735,11 @@ static void DKCElistRecallHook(id self_, SEL selector, id from, id to) {
     if (DKCErecallEnabled()) { DKCEobserveAny(from); DKCEobserveAny(to); }
     DKCEorigListRecall(self_, selector, from, to);
     if (!DKCErecallEnabled()) return;
+    Class messageClass = NSClassFromString(@"TIMXOMessage");
+    if (messageClass) {
+        if ([from isKindOfClass:messageClass]) DKCEtryNotifyRecall(from);
+        if ([to isKindOfClass:messageClass]) DKCEtryNotifyRecall(to);
+    }
     DKCEobserveAny(from); DKCEobserveAny(to);
     __weak id weakFrom = from; __weak id weakTo = to;
     dispatch_async(dispatch_get_main_queue(), ^{
