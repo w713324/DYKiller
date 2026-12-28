@@ -35,6 +35,7 @@ typedef struct {
     BOOL removeMerchantNotes;
     NSUInteger removeCards;       // DKFilterCardBit 的组合；总开关开启时为 DKFilterCardAll
     long long minimumLikes;
+    long long timeLimitDays;      // 0 不筛选；>0 只保留最近 N 天内发布的作品
     NSUInteger generation;
 } DKFilterConfig;
 
@@ -53,8 +54,9 @@ typedef NS_OPTIONS(NSUInteger, DKFilterStage) {
     DKFilterStageCards = 1 << 4,
     DKFilterStageArticle = 1 << 5,
     DKFilterStageMerchantNote = 1 << 6,
+    DKFilterStageTimeLimit = 1 << 7,
     DKFilterStageAll = DKFilterStageAds | DKFilterStageLive | DKFilterStageLikes | DKFilterStageMusic
-        | DKFilterStageCards | DKFilterStageArticle | DKFilterStageMerchantNote
+        | DKFilterStageCards | DKFilterStageArticle | DKFilterStageMerchantNote | DKFilterStageTimeLimit
 };
 
 typedef NS_OPTIONS(NSUInteger, DKFilterAdReason) {
@@ -73,6 +75,7 @@ typedef NS_ENUM(NSUInteger, DKFilterInsertDecision) {
 
 typedef struct {
     NSUInteger input, output, ads, live, music, articles, merchantNotes, likes, unknownLikes, unknownSource;
+    NSUInteger timeLimit, unknownTime;
     NSUInteger cards[DKFilterCardKindCount];
     DKFilterAdReason adReasons;
 } DKFilterCounts;
