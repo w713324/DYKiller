@@ -504,8 +504,10 @@ static const NSUInteger ZLPMaxAttempts = 64;
         ? [ledger[@"submitted"] mutableCopy] : [NSMutableDictionary new];
     byAccount[self.account] = [submitted arrayByAddingObject:box];
     ledger[@"submitted"] = byAccount;
-    [[self defaults] setObject:ledger forKey:ZLPLedgerKey];
-    return YES;
+    NSUserDefaults *defaults = [self defaults];
+    [defaults setObject:ledger forKey:ZLPLedgerKey];
+    // 预留记录必须落盘才算 reserve 成功：进程被杀/崩溃后重启也不能重复 click 同一档
+    return [defaults synchronize];
 }
 
 // refresh 对账：status==3 移入 confirmed；仍为 2 的已提交档在 allowRetry 时放行重试。
