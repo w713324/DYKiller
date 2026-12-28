@@ -227,6 +227,8 @@ static NSString *const DKKeyLongPressCopyDescription = @"DYKillerLongPressCopyDe
 static NSString *const DKKeyDetailHideBottomBar = @"DYKillerHideChatVideoBottomBar";
 static NSString *const DKKeyDetailReturnMode = @"DYKillerDetailReturnMode";
 static NSString *const DKKeyDetailSearchMode = @"DYKillerDetailSearchMode";
+// 自动跳过视频中原生标记的广告章节。
+static NSString *const DKKeySkipAdChapters = @"DYKillerSkipAdChapters";
 // 所有视频常态下都显示底部进度条。
 static NSString *const DKKeyProgressAlwaysVisible = @"DYKillerProgressAlwaysVisible";
 // 进度条只显示已播部分：隐藏未播放的那段轨道，显隐仍按抖音原逻辑。
