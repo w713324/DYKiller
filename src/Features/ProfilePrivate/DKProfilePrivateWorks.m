@@ -1,5 +1,22 @@
 // DKProfilePrivateWorks.m — 个人主页作品页隐藏私密作品（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:26:58
+// 版本日期: 2026-12-28 18:12:54
+//
+// 0.7.7.10 真机截图：作品格子里的私密作品已藏，但作品页顶部还有
+// 「私密作品 6 >」入口卡——那不是作品列表元素，是横向 mix 区里的
+// 私密入口模型（AWEPostWorkPrivateEntranceController 把私密模型加进
+// mixDataManager，AWEProfileMixItemCollectionViewCell 渲染，标题+数量
+// +箭头）。DYYY 的藏法是 hook 该 cell、accessibilityLabel==「私密作品」
+// 时 hidden（只藏显示、留空位）；本版在此之上加数据层：
+// - AWEPrivateMixEntranceManager canShowPrivateEntrance: /
+//   shouldShowMixEntranceWithPrivateCount: 开关开时返回 NO；
+// - addPrivateModelToMixDataManagerIfNeed:dataSource: 开关开时不插入，
+//   rebindPrivateModel 不重绑，loadPrivateLocalCacheDatas 返回空数组；
+// - AWEPostWorkHorizontalSectionManager mixDataSource 过滤私密入口
+//   模型（用官方 +[AWEPrivateMixEntranceManager isPrivatePostEntrance:]
+//   判定），已插入的也剔掉、mix 区可整体收拢不留空位；
+// - cell 层按 DYYY 路子兜底：config 后标题/accessibilityLabel 为
+//   「私密作品」时 hidden，prepareForReuse 复位防误藏合集。
+// 签名均为 41.7.0 AwemeCore 实测编码（见安装表注释）。
 //
 // 0.7.7.6 真机仍失效的根因（41.7.0 AwemeCore 方法类型编码实测）：
 // 手写签名期望串写错两处，DKPPHook 签名门把最关键的两个 hook 静默
@@ -490,6 +507,123 @@ static void DKPPEndRefreshing(id owner, SEL selector, BOOL hasMore, id list,
     DKPPOrigEndRefreshing(owner, selector, hasMore, filtered, error, beginDate, preload);
 }
 
+#pragma mark - 私密作品入口卡（顶部「私密作品 N >」）
+
+// 官方判定：模型是否为私密入口（+[AWEPrivateMixEntranceManager
+// isPrivatePostEntrance:]，41.7.0 实测 B24@0:8@16）。读不到时退到
+// 模型标题字段精确等于「私密作品」。
+static BOOL DKPPIsPrivateEntranceModel(id model) {
+    if (!model || model == NSNull.null) return NO;
+    Class manager = NSClassFromString(@"AWEPrivateMixEntranceManager");
+    SEL check = NSSelectorFromString(@"isPrivatePostEntrance:");
+    if (manager && [manager respondsToSelector:check]) {
+        @try {
+            return ((BOOL (*)(id, SEL, id))objc_msgSend)(manager, check, model);
+        } @catch (__unused NSException *exception) {
+        }
+    }
+    for (NSString *key in @[@"title", @"name", @"mixName"]) {
+        id value = DKPPRead(model, key);
+        if ([value isKindOfClass:NSString.class] &&
+            [value isEqualToString:@"私密作品"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// 门控：开关开时私密入口一律不可见（只影响自己主页入口展示，
+// 不动私密作品本身与服务端数据）。
+static BOOL (*DKPPOrigCanShowPrivateEntrance)(id, SEL, id);
+static BOOL DKPPCanShowPrivateEntrance(id owner, SEL selector, id user) {
+    if (DKPPEnabled()) return NO;
+    return DKPPOrigCanShowPrivateEntrance(owner, selector, user);
+}
+
+static BOOL (*DKPPOrigShouldShowMixEntrance)(id, SEL, NSInteger);
+static BOOL DKPPShouldShowMixEntrance(id owner, SEL selector, NSInteger count) {
+    if (DKPPEnabled()) return NO;
+    return DKPPOrigShouldShowMixEntrance(owner, selector, count);
+}
+
+// 插入点：开关开时不把私密模型加进 mix 数据源，入口卡无从渲染。
+static void (*DKPPOrigAddPrivateModel)(id, SEL, BOOL, id);
+static void DKPPAddPrivateModel(id owner, SEL selector, BOOL flag, id dataSource) {
+    if (DKPPEnabled()) {
+        DKPPLogThrottled(@"addPrivateModel（跳过插入私密入口）", 0);
+        return;
+    }
+    DKPPOrigAddPrivateModel(owner, selector, flag, dataSource);
+}
+
+// 重绑同样跳过，防已缓存模型被重新绑回数据源。
+static void (*DKPPOrigRebindPrivateModel)(id, SEL);
+static void DKPPRebindPrivateModel(id owner, SEL selector) {
+    if (DKPPEnabled()) return;
+    DKPPOrigRebindPrivateModel(owner, selector);
+}
+
+// 本地缓存私密数据：开关开时给空数组，首屏不闪入口卡。
+static id (*DKPPOrigLoadPrivateLocalCache)(id, SEL);
+static id DKPPLoadPrivateLocalCache(id owner, SEL selector) {
+    if (DKPPEnabled()) return @[];
+    return DKPPOrigLoadPrivateLocalCache(owner, selector);
+}
+
+// 数据源兜底：已插入的私密入口模型从 mixDataSource 里剔掉（返回
+// 过滤副本，不改宿主原数组）；无私密入口时原样返回。
+static id (*DKPPOrigMixDataSource)(id, SEL);
+static id DKPPMixDataSource(id owner, SEL selector) {
+    id result = DKPPOrigMixDataSource(owner, selector);
+    if (!DKPPEnabled() || ![result isKindOfClass:NSArray.class]) return result;
+    NSArray *list = result;
+    NSMutableArray *kept = nil;
+    for (NSUInteger i = 0; i < list.count; i++) {
+        if (DKPPIsPrivateEntranceModel(list[i])) {
+            if (!kept) kept = [[list subarrayWithRange:NSMakeRange(0, i)] mutableCopy];
+        } else if (kept) {
+            [kept addObject:list[i]];
+        }
+    }
+    if (!kept) return result;
+    DKPPLogThrottled(@"mixDataSource（剔除私密入口）", list.count - kept.count);
+    return kept;
+}
+
+// cell 兜底（DYYY 路子）：config 后标题为「私密作品」时藏掉整卡；
+// 数据层已剔除时这里不会触发，只防未知插入路径。复用时复位。
+static void DKPPApplyEntranceCellVisibility(id cell) {
+    if (!DKPPEnabled()) return;
+    NSString *label = DKPPRead(cell, @"accessibilityLabel");
+    id titleLabel = DKPPRead(cell, @"titleLabel");
+    NSString *title = DKPPRead(titleLabel, @"text");
+    if ([label isEqualToString:@"私密作品"] ||
+        [title isEqualToString:@"私密作品"]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(
+            cell, NSSelectorFromString(@"setHidden:"), YES);
+        DKPPLogThrottled(@"mixItemCell（隐藏私密入口卡）", 0);
+    }
+}
+
+static void (*DKPPOrigConfigMixItem)(id, SEL, id, BOOL, BOOL);
+static void DKPPConfigMixItem(id owner, SEL selector, id model, BOOL tip, BOOL highlight) {
+    DKPPOrigConfigMixItem(owner, selector, model, tip, highlight);
+    DKPPApplyEntranceCellVisibility(owner);
+}
+
+static void (*DKPPOrigConfigMixItemShort)(id, SEL, id);
+static void DKPPConfigMixItemShort(id owner, SEL selector, id model) {
+    DKPPOrigConfigMixItemShort(owner, selector, model);
+    DKPPApplyEntranceCellVisibility(owner);
+}
+
+static void (*DKPPOrigPrepareForReuse)(id, SEL);
+static void DKPPPrepareForReuse(id owner, SEL selector) {
+    DKPPOrigPrepareForReuse(owner, selector);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(
+        owner, NSSelectorFromString(@"setHidden:"), NO);
+}
+
 #pragma mark - 安装
 
 static void DKPPInstall(void) {
@@ -525,6 +659,43 @@ static void DKPPInstall(void) {
          "endRefreshingWithMore:list:error:beginDate:preload:",
          (IMP)DKPPEndRefreshing, (IMP *)&DKPPOrigEndRefreshing,
          "v@:B@@@B|v@:c@@@c"},
+        // 私密入口卡：签名为 41.7.0 AwemeCore 实测编码归一化：
+        // canShowPrivateEntrance B24@0:8@16 -> "B@:@"
+        // shouldShowMixEntranceWithPrivateCount B24@0:8q16 -> "B@:q"
+        // addPrivateModel... v28@0:8B16@20 -> "v@:B@"
+        // loadPrivateLocalCacheDatas @16@0:8 -> "@@:"
+        // mixDataSource @16@0:8 -> "@@:"
+        // config...highlight v32@0:8@16B24B28 -> "v@:@BB"
+        {NSClassFromString(@"AWEPrivateMixEntranceManager"),
+         "canShowPrivateEntrance:", (IMP)DKPPCanShowPrivateEntrance,
+         (IMP *)&DKPPOrigCanShowPrivateEntrance, "B@:@"},
+        {NSClassFromString(@"AWEPrivateMixEntranceManager"),
+         "shouldShowMixEntranceWithPrivateCount:",
+         (IMP)DKPPShouldShowMixEntrance,
+         (IMP *)&DKPPOrigShouldShowMixEntrance, "B@:q"},
+        {NSClassFromString(@"AWEPostWorkPrivateEntranceController"),
+         "addPrivateModelToMixDataManagerIfNeed:dataSource:",
+         (IMP)DKPPAddPrivateModel, (IMP *)&DKPPOrigAddPrivateModel,
+         "v@:B@|v@:c@"},
+        {NSClassFromString(@"AWEPostWorkPrivateEntranceController"),
+         "rebindPrivateModel", (IMP)DKPPRebindPrivateModel,
+         (IMP *)&DKPPOrigRebindPrivateModel, "v@:"},
+        {NSClassFromString(@"AWEPostWorkPrivateEntranceController"),
+         "loadPrivateLocalCacheDatas", (IMP)DKPPLoadPrivateLocalCache,
+         (IMP *)&DKPPOrigLoadPrivateLocalCache, "@@:"},
+        {NSClassFromString(@"AWEPostWorkHorizontalSectionManager"),
+         "mixDataSource", (IMP)DKPPMixDataSource,
+         (IMP *)&DKPPOrigMixDataSource, "@@:"},
+        {NSClassFromString(@"AWEProfileMixItemCollectionViewCell"),
+         "configWithMixVideoModel:mixManagerNeedRecommendTip:highlight:",
+         (IMP)DKPPConfigMixItem, (IMP *)&DKPPOrigConfigMixItem,
+         "v@:@BB|v@:@cc"},
+        {NSClassFromString(@"AWEProfileMixItemCollectionViewCell"),
+         "configWithMixVideoModel:", (IMP)DKPPConfigMixItemShort,
+         (IMP *)&DKPPOrigConfigMixItemShort, "v@:@"},
+        {NSClassFromString(@"AWEProfileMixItemCollectionViewCell"),
+         "prepareForReuse", (IMP)DKPPPrepareForReuse,
+         (IMP *)&DKPPOrigPrepareForReuse, "v@:"},
     };
     NSUInteger installed = 0;
     NSUInteger total = sizeof(hooks) / sizeof(hooks[0]);
