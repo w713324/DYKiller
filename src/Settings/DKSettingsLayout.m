@@ -442,6 +442,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"直播", @[
             DKRow(DKKeyLiveViewerCount, @"ic_user_outlined_20"),
             DKRow(DKKeyLiveDuration, @"ic_clock_outlined_20"),
+            DKRow(DKKeyLiveQuality, @"ic_video_outlined_20"),
             DKRow(DKKeyLiveHideEnterNotice, @"ic_eyeslash_outlined_20"),
             DKRow(DKKeyLiveHideGiftEffect, @"ic_eyeslash_outlined_20"),
             DKRow(DKKeyLiveHideDiggAnimation, @"ic_eyeslash_outlined_20"),
