@@ -1,10 +1,10 @@
 // DKChatRecall.m — 消息防撤回（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 19:30:00
+// 版本日期: 2026-12-28 19:41:00
 //
 // 做法：对方消息的 content 原文在写入/渲染路径上顺手快照（内存 + 落盘），
 // 撤回后把原文还回去并让展示层按正常消息渲染。只快照对方消息，自己发的
-// 撤回照常消失；气泡无标记，实时撤回时弹一条提醒（带原文预览），
-// 翻历史记录发现的已撤回消息不提醒，防刷屏。
+// 撤回照常消失；撤回记录直接显示在聊天界面该消息行内（居中灰色小条
+// 「对方撤回了一条消息」），不弹提醒，翻历史记录时记录仍在。
 //
 // 2026-12-28 真机无效根因（41.7.0 AwemeCore 反汇编核实）：
 // 1. 展示层撤回判定不看 TIMXOMessage.recalled / content 占位，只看
@@ -61,7 +61,6 @@
 // 副本，底层字典与服务端状态不动）。
 
 #import "DKChatEnhanceCore.h"
-#import "DKPrompt.h"
 #import "DKUtils.h"
 
 static BOOL DKCErecallEnabled(void) { return DKPrefBool(DKCEKeyChatRecall); }
@@ -301,9 +300,6 @@ static void DKCEsnapshot(id message, id content) {
     if (existing && existing[@"captured"] &&
         [existing[@"lastPtr"] unsignedLongLongValue] == (unsigned long long)(uintptr_t)content &&
         [existing[@"persistedKeys"] count] > 0) {
-        @synchronized (existing) {
-            if (!existing[@"aliveSince"]) existing[@"aliveSince"] = @([NSDate date].timeIntervalSince1970);
-        }
         return;
     }
     if (DKCEmessageIsOwn(message)) return;
@@ -315,7 +311,6 @@ static void DKCEsnapshot(id message, id content) {
     NSArray<NSString *> *missing = nil;
     BOOL capturedChanged = NO;
     @synchronized (state) {
-        if (!state[@"aliveSince"]) state[@"aliveSince"] = @([NSDate date].timeIntervalSince1970);
         if (![state[@"captured"] isEqual:copy]) {
             state[@"captured"] = copy;
             capturedChanged = YES;
@@ -365,45 +360,17 @@ static NSDictionary *DKCErecoverableContent(id message) {
     return stored;
 }
 
-#pragma mark - 撤回提醒
+#pragma mark - 撤回记录（聊天界面内显示）
 
-// 只在实时撤回的写入口调用（setSyncedExt:/setRecalled:/占位 content 等），
-// 读拦截/VM 观察发现的历史已撤回不走这里。另要求本会话内见过它活着，
-// 且不是刚从历史记录载入的（alive 太短且消息本身不新 = 历史载入）。
-static void DKCEtryNotifyRecall(id message) {
+// 记录条实现在下方展示层一节；这里只声明刷新入口。
+static void DKCErefreshRecallRecords(void);
+
+// 实时撤回写入口调用：不弹提醒，只刷新聊天界面里可见消息行的撤回记录条
+// （记录条本身由 cell 更新时按「已撤回 + 有原文」判定，历史消息同样显示）。
+static void DKCErecordRecall(id message) {
     if (!DKCErecallEnabled() || DKCEmessageIsOwn(message)) return;
-    NSMutableDictionary *state = DKCEstate(message, NO);
-    if (!state) return;
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    @synchronized (state) {
-        if ([state[@"notified"] boolValue] || !state[@"aliveSince"]) return;
-        state[@"notified"] = @YES; // 只评估一次，防多入口重复弹
-        NSTimeInterval aliveFor = now - [state[@"aliveSince"] doubleValue];
-        NSTimeInterval created = 0;
-        id raw = DKCERead(message, @"createdAt") ?: DKCERead(message, @"serverCreatedAt");
-        if ([raw isKindOfClass:NSDate.class]) created = [raw timeIntervalSince1970];
-        else if ([raw isKindOfClass:NSNumber.class]) {
-            created = [raw doubleValue];
-            if (created > 1e12) created /= 1000.0; // 毫秒
-        }
-        BOOL freshMessage = created > 0 && now - created < 600;
-        if (aliveFor < 1.5 && !freshMessage) return; // 历史载入，不提醒
-    }
-    NSDictionary *content = DKCErecoverableContent(message);
-    if (!content) return; // 无原文可保留时原生撤回提示本就可见，不重复提醒
-    NSString *preview = nil;
-    id text = content[@"text"];
-    if ([text isKindOfClass:NSString.class] && [text length]) {
-        preview = [text length] > 40 ? [[text substringToIndex:40] stringByAppendingString:@"…"] : text;
-    }
-    DKPromptContent *prompt = [DKPromptContent new];
-    prompt.icon = [UIImage systemImageNamed:@"arrow.uturn.backward.circle"
-        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13.0
-                                                                          weight:UIImageSymbolWeightSemibold]];
-    prompt.title = @"对方撤回了一条消息";
-    prompt.subtitle = preview ?: @"原文已保留";
-    prompt.tone = DKPromptToneWarning;
-    DKPromptPostResult(prompt, nil, @"chat_recall");
+    if (!DKCErecoverableContent(message)) return; // 无原文时原生撤回提示本就可见
+    DKCErefreshRecallRecords();
 }
 
 #pragma mark - Hooks（TIMXOMessage）
@@ -422,6 +389,12 @@ static void (*DKCEorigListRecall)(id, SEL, id, id);
 static void (*DKCEorigApply)(id, SEL, id);
 static void (*DKCEorigApplyV2)(id, SEL, id);
 static BOOL (*DKCEorigImMessageRecalled)(id, SEL, id);
+static void (*DKCEorigCellWillDisplay)(id, SEL, id, id, id);
+static void (*DKCEorigCellRender)(id, SEL, id);
+static void (*DKCEorigCellPrepareForReuse)(id, SEL);
+static void (*DKCEorigCommonCellLayout)(id, SEL);
+static void (*DKCEorigBaseCellLayout)(id, SEL);
+static void (*DKCEorigBaseCellConfig)(id, SEL, id);
 static void (*DKCEorigVMSetup)(id, SEL, id);
 static void (*DKCEorigVMSetConversation)(id, SEL, id);
 static void (*DKCEorigVMSetMessage)(id, SEL, id);
@@ -442,6 +415,118 @@ static void DKCEobserve(id message) {
     if (DKCEcontentAvailable(content)) DKCEsnapshot(message, content);
     else if (DKCEcontentIsPlaceholder(content)) DKCEmarkRecalled(message);
     if (DKCEextIsRecalled(DKCErawSyncedExt(message))) DKCEmarkRecalled(message);
+}
+
+#pragma mark - 撤回记录条（消息行内居中灰色小条）
+
+static char kDKCErecallBadgeKey;
+static char kDKCErecallUpdatingKey;
+
+// 该消息是否应显示撤回记录：开关开、对方消息、确已撤回、且有原文可保留。
+// 判定结果缓存在消息状态里（recordShown），cell layout 热路径只读缓存；
+// 未撤回的普通消息在原始标记检查处即返回，不查存档。
+static BOOL DKCEshouldShowRecallRecord(id message) {
+    if (!message || !DKCErecallEnabled()) return NO;
+    NSMutableDictionary *state = DKCEstate(message, NO);
+    if (state && [state[@"recordShown"] boolValue]) return YES;
+    BOOL recalled = (state && [state[@"recalled"] boolValue]) ||
+                    DKCEextIsRecalled(DKCErawSyncedExt(message)) ||
+                    DKCEcontentIsPlaceholder(DKCErawContent(message));
+    if (!recalled || DKCEmessageIsOwn(message)) return NO;
+    if (!DKCErecoverableContent(message)) return NO;
+    state = DKCEstate(message, YES);
+    @synchronized (state) { state[@"recordShown"] = @YES; }
+    return YES;
+}
+
+// 从 cell 取 TIMXO 消息（与时间标签/左划引用同一口径）。
+static id DKCEcellMessage(UITableViewCell *cell) {
+    id context = DKCERead(cell, @"currentContext");
+    id viewModel = DKCERead(context, @"messageViewModel") ?:
+                   DKCERead(cell, @"viewModel") ?:
+                   DKCERead(cell, @"messageViewModel");
+    id message = DKCERead(context, @"message") ?:
+                 DKCERead(viewModel, @"iesMessage") ?:
+                 DKCERead(cell, @"message");
+    Class messageClass = NSClassFromString(@"TIMXOMessage");
+    return (message && messageClass && [message isKindOfClass:messageClass]) ? message : nil;
+}
+
+static void DKCEupdateRecallBadge(UITableViewCell *cell) {
+    if (![cell isKindOfClass:UITableViewCell.class]) return;
+    UILabel *badge = objc_getAssociatedObject(cell, &kDKCErecallBadgeKey);
+    if (!DKCEshouldShowRecallRecord(DKCEcellMessage(cell))) {
+        badge.hidden = YES;
+        return;
+    }
+    if (objc_getAssociatedObject(cell, &kDKCErecallUpdatingKey)) return;
+    UIView *content = cell.contentView;
+    if (!content || content.bounds.size.width < 80 || content.bounds.size.height < 24) {
+        badge.hidden = YES;
+        return;
+    }
+    if (!badge) {
+        badge = [UILabel new];
+        badge.text = @"对方撤回了一条消息";
+        badge.accessibilityLabel = @"对方撤回了一条消息";
+        badge.isAccessibilityElement = YES;
+        badge.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+        badge.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        badge.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.55];
+        badge.textAlignment = NSTextAlignmentCenter;
+        badge.layer.cornerRadius = 8;
+        badge.layer.masksToBounds = YES;
+        badge.userInteractionEnabled = NO;
+        objc_setAssociatedObject(cell, &kDKCErecallBadgeKey, badge,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (badge.superview != content) [content addSubview:badge];
+    CGSize textSize = [badge sizeThatFits:CGSizeMake(content.bounds.size.width - 32, 16)];
+    CGFloat width = ceil(textSize.width) + 16;
+    CGFloat height = 16;
+    CGRect frame = CGRectMake(round((content.bounds.size.width - width) / 2.0),
+                              round(content.bounds.size.height - height - 2),
+                              width, height);
+    objc_setAssociatedObject(cell, &kDKCErecallUpdatingKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!CGRectEqualToRect(badge.frame, frame)) badge.frame = frame;
+    badge.hidden = NO;
+    if (content.subviews.lastObject != badge) [content bringSubviewToFront:badge];
+    objc_setAssociatedObject(cell, &kDKCErecallUpdatingKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// 扫一遍窗口里的 cell 刷新记录条（实时撤回后让已显示的那行立刻带上记录）。
+static void DKCEsweepRecallBadges(void) {
+    NSMutableArray<UIView *> *stack = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows)
+            [stack addObject:window];
+    }
+    NSUInteger budget = 20000;
+    while (stack.count && budget-- > 0) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        if ([view isKindOfClass:UITableViewCell.class])
+            DKCEupdateRecallBadge((UITableViewCell *)view);
+        [stack addObjectsFromArray:view.subviews];
+    }
+}
+
+static void DKCErefreshRecallRecords(void) {
+    static BOOL scheduled;
+    @synchronized (DKCErecallQueue()) {
+        if (scheduled) return;
+        scheduled = YES;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized (DKCErecallQueue()) { scheduled = NO; }
+        DKCEsweepRecallBadges();
+        // 展示模型重建/列表替换可能稍后才落定，再补扫一次。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ DKCEsweepRecallBadges(); });
+    });
 }
 
 static id DKCEcontentHook(id message, SEL selector) {
@@ -473,7 +558,7 @@ static void DKCEsetContentHook(id message, SEL selector, id content) {
         } else if (DKCEcontentIsPlaceholder(content)) {
             DKCEsnapshot(message, DKCErawContent(message)); // 覆盖前抢救当前原文
             DKCEmarkRecalled(message);
-            DKCEtryNotifyRecall(message);
+            DKCErecordRecall(message);
         }
     }
     DKCEorigSetContent(message, selector, content);
@@ -492,7 +577,7 @@ static void DKCEsetRecalledHook(id message, SEL selector, BOOL recalled) {
         // 翻转前先把当前原文快照下来（此刻 content 可能还没被占位覆盖）。
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
-        DKCEtryNotifyRecall(message);
+        DKCErecordRecall(message);
     }
     DKCEorigSetRecalled(message, selector, recalled);
 }
@@ -501,7 +586,7 @@ static void DKCEsetRecalledContentHook(id message, SEL selector, id content) {
     if (DKCErecallEnabled()) {
         if (DKCEcontentAvailable(content)) DKCEsnapshot(message, content); // 服务端给的撤回前原文
         DKCEmarkRecalled(message);
-        DKCEtryNotifyRecall(message);
+        DKCErecordRecall(message);
     }
     DKCEorigSetRecalledContent(message, selector, content);
 }
@@ -534,7 +619,7 @@ static void DKCEsetSyncedExtHook(id message, SEL selector, id ext) {
         // 最早的撤回信号：此刻 content 还是原文，先快照再让它写入。
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
-        DKCEtryNotifyRecall(message);
+        DKCErecordRecall(message);
     }
     DKCEorigSetSyncedExt(message, selector, ext);
 }
@@ -555,7 +640,7 @@ static void DKCEsetSyncedExtInternalHook(id message, SEL selector, id ext) {
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
-        DKCEtryNotifyRecall(message);
+        DKCErecordRecall(message);
     }
     DKCEorigSetSyncedExtInternal(message, selector, ext);
 }
@@ -563,7 +648,7 @@ static void DKCEupdateSyncedExtHook(id message, SEL selector, id ext) {
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) {
         DKCEsnapshot(message, DKCErawContent(message));
         DKCEmarkRecalled(message);
-        DKCEtryNotifyRecall(message);
+        DKCErecordRecall(message);
     }
     DKCEorigUpdateSyncedExt(message, selector, ext);
     if (DKCErecallEnabled() && DKCEextIsRecalled(ext)) DKCEobserve(message);
@@ -651,6 +736,7 @@ static void DKCErestorePresentation(id viewModel, id message, NSUInteger attempt
     }
     if (succeeded) {
         DKCEcountLog("展示恢复", &DKCEcountRestore);
+        DKCErefreshRecallRecords();
     } else if (attempt < 3) {
         // 异步构建中 / 刚换模型时可能失败，稍后重试（仍是同一条才做）。
         __weak id weakVM = viewModel;
@@ -708,6 +794,8 @@ static void DKCEobserveViewModel(id viewModel) {
         }
         DKCEscheduleRestore(viewModel, message, 1);
     }
+    id cell = DKCERead(viewModel, @"cell");
+    if ([cell isKindOfClass:UITableViewCell.class]) DKCEupdateRecallBadge(cell);
 }
 
 static void DKCEvmSetupHook(id viewModel, SEL selector, id message) {
@@ -737,14 +825,44 @@ static void DKCElistRecallHook(id self_, SEL selector, id from, id to) {
     if (!DKCErecallEnabled()) return;
     Class messageClass = NSClassFromString(@"TIMXOMessage");
     if (messageClass) {
-        if ([from isKindOfClass:messageClass]) DKCEtryNotifyRecall(from);
-        if ([to isKindOfClass:messageClass]) DKCEtryNotifyRecall(to);
+        if ([from isKindOfClass:messageClass]) DKCErecordRecall(from);
+        if ([to isKindOfClass:messageClass]) DKCErecordRecall(to);
     }
     DKCEobserveAny(from); DKCEobserveAny(to);
     __weak id weakFrom = from; __weak id weakTo = to;
     dispatch_async(dispatch_get_main_queue(), ^{
         DKCEobserveAny(weakFrom); DKCEobserveAny(weakTo);
     });
+}
+
+#pragma mark - 记录条 cell 挂载（与时间标签同口径，hook 链式叠加）
+
+static void DKCEcellWillDisplayHook(id controller, SEL selector, id table, id cell, id path) {
+    DKCEorigCellWillDisplay(controller, selector, table, cell, path);
+    DKCEupdateRecallBadge(cell);
+    __weak UITableViewCell *weakCell = cell;
+    dispatch_async(dispatch_get_main_queue(), ^{ DKCEupdateRecallBadge(weakCell); });
+}
+static void DKCEcellRenderHook(id cell, SEL selector, id holder) {
+    DKCEorigCellRender(cell, selector, holder);
+    DKCEupdateRecallBadge(cell);
+}
+static void DKCEcellPrepareForReuseHook(id cell, SEL selector) {
+    UILabel *badge = objc_getAssociatedObject(cell, &kDKCErecallBadgeKey);
+    badge.hidden = YES; // 防串行：复用到别的消息先藏，config/render 时再判定
+    DKCEorigCellPrepareForReuse(cell, selector);
+}
+static void DKCEcommonCellLayoutHook(id cell, SEL selector) {
+    DKCEorigCommonCellLayout(cell, selector);
+    DKCEupdateRecallBadge(cell);
+}
+static void DKCEbaseCellLayoutHook(id cell, SEL selector) {
+    DKCEorigBaseCellLayout(cell, selector);
+    DKCEupdateRecallBadge(cell);
+}
+static void DKCEbaseCellConfigHook(id cell, SEL selector, id message) {
+    DKCEorigBaseCellConfig(cell, selector, message);
+    DKCEupdateRecallBadge(cell);
 }
 
 #pragma mark - 安装
@@ -781,6 +899,22 @@ static void DKCEinstallRecall(void) {
         DKCEHook(object_getClass(util), NSSelectorFromString(@"im_messageRecalled:"),
                  (IMP)DKCEimMessageRecalledHook, (IMP *)&DKCEorigImMessageRecalled, "B@:@");
     }
+    // 记录条挂载口（辅助口，装不上不算模块失败）。
+    DKCEHook(NSClassFromString(@"AWEIMMessageListViewController"),
+             NSSelectorFromString(@"tableView:willDisplayCell:forRowAtIndexPath:"),
+             (IMP)DKCEcellWillDisplayHook, (IMP *)&DKCEorigCellWillDisplay, "v@:@@@");
+    Class commonCell = NSClassFromString(@"AWEIMReusableCommonCell");
+    DKCEHook(commonCell, NSSelectorFromString(@"renderWithHolder:"),
+             (IMP)DKCEcellRenderHook, (IMP *)&DKCEorigCellRender, "v@:@");
+    DKCEHook(commonCell, NSSelectorFromString(@"prepareForReuse"),
+             (IMP)DKCEcellPrepareForReuseHook, (IMP *)&DKCEorigCellPrepareForReuse, "v@:");
+    DKCEHook(commonCell, NSSelectorFromString(@"layoutSubviews"),
+             (IMP)DKCEcommonCellLayoutHook, (IMP *)&DKCEorigCommonCellLayout, "v@:");
+    Class baseCell = NSClassFromString(@"AWEIMMessageBaseTableViewCell");
+    DKCEHook(baseCell, NSSelectorFromString(@"layoutSubviews"),
+             (IMP)DKCEbaseCellLayoutHook, (IMP *)&DKCEorigBaseCellLayout, "v@:");
+    DKCEHook(baseCell, NSSelectorFromString(@"configWithMessage:"),
+             (IMP)DKCEbaseCellConfigHook, (IMP *)&DKCEorigBaseCellConfig, "v@:@");
     Class viewModel = NSClassFromString(@"AWEIMMessageViewModel");
     DKCEHook(viewModel, NSSelectorFromString(@"setupWithMessage:"),
              (IMP)DKCEvmSetupHook, (IMP *)&DKCEorigVMSetup, "v@:@");
