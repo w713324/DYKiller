@@ -1,10 +1,12 @@
 // DKLuckyBag.m — 福袋助手（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 18:00:00
+// 版本日期: 2026-12-28 19:45:00
 // 接口（类名/字段/官方打开方式）借鉴社区同类开源插件（MIT），本文件代码为独立重写。
-// 策略：开关 DYKillerLiveLuckyBag 默认关；只参与「免费且无条件」的普通福袋——
-// 条件数组为空，或只有 type=6「点击参与/开奖时在直播间」伴随条件。
-// 口令、关注、粉丝团（含 1 钻入团）、送礼/付费、等级、未知条件一律跳过，不代发评论、不代关注。
-// 执行借官方福袋面板完成：先用原生接口同步完整条件复核，再打开面板找唯一参与按钮点击。
+// 策略：开关 DYKillerLiveLuckyBag 默认关；免费福袋自动参与——无条件、
+// 关注主播（type=2）、评论口令（type=3，自动发送口令）、已是粉丝团成员
+// （type=1 且面板为直接参与）都参与；花钱的一律不参与：送礼、付费、
+// 加入粉丝团（含 1 钻入团）、等级门槛、未知条件全部跳过。
+// 执行借官方福袋面板完成：先用原生接口同步完整条件复核，再打开面板找唯一参与按钮点击；
+// 面板文案再兜底否决付费信号（加入粉丝团/支付/送礼/需钻等）。
 #import "DKLiveAssistCore.h"
 #import "DKUtils.h"
 #import <UIKit/UIKit.h>
@@ -87,39 +89,82 @@ static NSString *ZLBLotteryID(id lottery) {
     return ZLBID(ZLBGet(lottery, @"lotteryIdStr")) ?: ZLBID(ZLBGet(lottery, @"lotteryId"));
 }
 
-// 单条条件是否「无条件伴随项」：type=6 点击参与/在直播间，或 type=0 说明文案；
-// 且所有付费/等级数值字段为 0、礼物名/bizInfo 为空、文案无条件信号。
-static BOOL ZLBConditionBenign(id condition) {
-    id rawType = ZLBGet(condition, @"type");
-    if (![rawType isKindOfClass:NSNumber.class]) return NO;
-    long long type = [rawType longLongValue];
-    if (type != 6 && type != 0) return NO; // 1粉丝团 2关注 3口令 8一钻入团 及其它全部跳过
+// 付费字段：礼物/钻石/等级任一非零，或礼物名/bizInfo 非空 = 花钱/门槛，跳过。
+static BOOL ZLBConditionPaid(id condition) {
     for (NSString *key in @[@"giftId", @"giftCount", @"needDiamondCount", @"minFansLevel"]) {
         id v = ZLBGet(condition, key);
-        if (v && (![v isKindOfClass:NSNumber.class] || [v doubleValue] != 0)) return NO;
+        if (v && (![v isKindOfClass:NSNumber.class] || [v doubleValue] != 0)) return YES;
     }
     for (NSString *key in @[@"giftName", @"bizInfo"]) {
         NSString *t = ZLBCompact(ZLBGet(condition, key));
-        if (t.length && ![t isEqualToString:@"{}"]) return NO;
+        if (t.length && ![t isEqualToString:@"{}"]) return YES;
     }
+    return NO;
+}
+static NSString *ZLBConditionText(id condition) {
+    NSMutableString *text = [NSMutableString string];
     for (NSString *key in @[@"content", @"description_p", @"remarks"]) {
         NSString *t = ZLBCompact(ZLBGet(condition, key));
-        if (!t.length) continue;
-        if ([t hasPrefix:@"参与条件："] || [t hasPrefix:@"参与条件:"]) t = [t substringFromIndex:5];
-        if ([@[@"参与条件", @"点击参与", @"手动参与", @"参与福袋", @"点击参与福袋",
-               @"无需额外条件", @"开奖时在直播间", @"开奖时需在直播间", @"开奖时需在直播间内",
-               @"已达成", @"未达成", @"已完成", @"未完成"] containsObject:t]) continue;
-        return NO; // 任何其它文案都当未知条件跳过
+        if (t.length) [text appendString:t];
     }
-    return YES;
+    return text;
+}
+static BOOL ZLBTextPaid(NSString *text) {
+    return ZLBContainsAny(text, @[@"送礼", @"赠送", @"支付", @"付费", @"购买", @"充值",
+                                  @"订阅", @"开通", @"升级", @"续灯", @"分享", @"钻", @"抖币"]);
+}
+
+// 单条条件是否免费可自动完成：0/6 无条件伴随、2 关注主播、3 评论口令、
+// 1 粉丝团（仅已是成员时面板才是直接参与；需加入时面板文案否决兜底）。
+static BOOL ZLBConditionFree(id condition) {
+    id rawType = ZLBGet(condition, @"type");
+    if (![rawType isKindOfClass:NSNumber.class]) return NO;
+    if (ZLBConditionPaid(condition)) return NO;
+    long long type = [rawType longLongValue];
+    NSString *text = ZLBConditionText(condition);
+    if (type == 0 || type == 6) {
+        for (NSString *key in @[@"content", @"description_p", @"remarks"]) {
+            NSString *t = ZLBCompact(ZLBGet(condition, key));
+            if (!t.length) continue;
+            if ([t hasPrefix:@"参与条件："] || [t hasPrefix:@"参与条件:"]) t = [t substringFromIndex:5];
+            if ([@[@"参与条件", @"点击参与", @"手动参与", @"参与福袋", @"点击参与福袋",
+                   @"无需额外条件", @"开奖时在直播间", @"开奖时需在直播间", @"开奖时需在直播间内",
+                   @"已达成", @"未达成", @"已完成", @"未完成"] containsObject:t]) continue;
+            return NO;
+        }
+        return YES;
+    }
+    if (type == 2) return [text containsString:@"关注"] && !ZLBTextPaid(text) &&
+                          ![text containsString:@"粉丝团"];
+    if (type == 3) {
+        NSString *phrase = ZLBStr(ZLBGet(condition, @"content"));
+        return phrase.length > 0 && phrase.length <= 500;
+    }
+    if (type == 1) return ([text containsString:@"粉丝团"] || [text containsString:@"灯牌"]) &&
+                          !ZLBTextPaid(text);
+    return NO; // 8 一钻入团及其它未知条件全部跳过
 }
 
 static BOOL ZLBLotteryEligible(id lottery) {
     if (!ZLBLotteryID(lottery)) return NO;
     id conditions = ZLBGet(lottery, @"conditionsArray");
     if (![conditions isKindOfClass:NSArray.class] || [conditions count] > 32) return NO;
-    for (id condition in conditions) if (!ZLBConditionBenign(condition)) return NO;
+    for (id condition in conditions) if (!ZLBConditionFree(condition)) return NO;
     return YES;
+}
+
+// 口令条件（type=3）的口令原文；无口令返回 nil。
+static NSString *ZLBLotteryPhrase(id lottery) {
+    id conditions = ZLBGet(lottery, @"conditionsArray");
+    if (![conditions isKindOfClass:NSArray.class]) return nil;
+    for (id condition in conditions) {
+        id rawType = ZLBGet(condition, @"type");
+        if ([rawType isKindOfClass:NSNumber.class] && [rawType longLongValue] == 3) {
+            NSString *phrase = ZLBStr(ZLBGet(condition, @"content"));
+            if (phrase.length && phrase.length <= 500) return phrase;
+        }
+    }
+    return nil;
 }
 
 #pragma mark - 官方面板扫描（原生控件 / Lynx 节点 / Web 页）
@@ -189,13 +234,14 @@ static BOOL ZLBVisible(UIView *view, UIView *root) {
 // 注意奖品文案可能含「钻石」总量，只否决「需…钻/支付/送礼」类参与成本信号。
 static BOOL ZLBTextVeto(NSString *text) {
     if (!text.length) return NO;
+    // 只否决花钱信号：关注/口令是免费条件放行；加入粉丝团要花钻，否决。
     if (ZLBContainsAny(text, @[@"付费", @"支付", @"送礼", @"赠送礼物", @"充值", @"购买",
-                               @"粉丝团", @"灯牌", @"需关注", @"关注主播后", @"关注并参与",
-                               @"发送评论", @"评论口令", @"口令参与", @"分享后参与",
-                               @"观看满", @"等级达到", @"非免费", @"不免费"]))
+                               @"加入粉丝团", @"加入主播粉丝团", @"续灯", @"升级灯牌",
+                               @"开通", @"分享后参与", @"观看满", @"等级达到",
+                               @"非免费", @"不免费", @"1钻", @"一钻"]))
         return YES;
     if ([text containsString:@"需"] &&
-        ZLBContainsAny(text, @[@"钻", @"抖币", @"关注", @"评论", @"分享"]))
+        ZLBContainsAny(text, @[@"钻", @"抖币", @"分享"]))
         return YES;
     return NO;
 }
@@ -206,7 +252,10 @@ static NSSet<NSString *> *ZLBJoinLabels(void) {
                                 @"参与抽奖", @"立即参与抽奖", @"免费立即参与抽奖",
                                 @"点击参与", @"点击参与福袋",
                                 @"报名", @"立即报名", @"报名抽奖", @"报名福袋",
-                                @"立即报名抽奖", @"立即报名福袋"]];
+                                @"立即报名抽奖", @"立即报名福袋",
+                                @"关注并参与", @"关注主播并参与", @"关注主播立即参与",
+                                @"关注并参与福袋", @"发送评论并参与", @"评论并参与",
+                                @"发送口令并参与"]];
 }
 
 static NSArray<ZLBTarget *> *ZLBScanPanel(UIView *root, BOOL *veto, BOOL *submitted) {
@@ -327,12 +376,13 @@ static void ZLBWebJoin(UIView *root, void (^done)(NSString *state)) {
     if (!web) { done(@"none"); return; }
     NSString *js = @"(function(){"
         "var body=(document.body?document.body.innerText:'').replace(/\\s+/g,'');"
-        "var veto=['付费','支付','送礼','粉丝团','灯牌','需关注','关注并参与','发送评论','评论口令','非免费'];"
+        "var veto=['付费','支付','送礼','加入粉丝团','续灯','升级灯牌','开通','非免费','1钻'];"
         "for(var i=0;i<veto.length;i++)if(body.indexOf(veto[i])>=0)return 'veto';"
         "if(body.indexOf('需')>=0&&(body.indexOf('钻')>=0||body.indexOf('抖币')>=0))return 'veto';"
         "if(body.indexOf('已参与')>=0||body.indexOf('参与成功')>=0)return 'submitted';"
         "var labels=['参与福袋','一键参与福袋','立即参与福袋','免费参与福袋','参与','立即参与',"
-        "'一键参与','免费参与','参与抽奖','立即参与抽奖','点击参与','报名','立即报名'];"
+        "'一键参与','免费参与','参与抽奖','立即参与抽奖','点击参与','报名','立即报名',"
+        "'关注并参与','关注主播并参与','关注主播立即参与','关注并参与福袋','发送评论并参与'];"
         "var found=[];var els=document.querySelectorAll('button,[role=button],div,span,a');"
         "for(var j=0;j<els.length;j++){var el=els[j];"
         "var t=(el.innerText||'').replace(/\\s+/g,'');"
@@ -358,6 +408,8 @@ static void ZLBWebJoin(UIView *root, void (^done)(NSString *state)) {
 #pragma mark - 状态与驱动
 
 static __weak id ZLBFragment, ZLBStore;
+static __weak UIViewController *ZLBHost;
+static NSMutableSet<NSString *> *ZLBPhraseSent;
 static NSMutableSet<NSString *> *ZLBHandled;   // 已尝试/已跳过的 lotteryId
 static NSMutableDictionary<NSString *, NSNumber *> *ZLBDetailAttempts;
 static BOOL ZLBBusy;
@@ -381,8 +433,85 @@ static BOOL ZLBAlreadyParticipated(void) {
     } @catch (__unused NSException *e) { return NO; }
 }
 
-// 打开官方面板后轮询扫描，唯一参与按钮且无否决文案才点击
-static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID) {
+#pragma mark - 口令发送（免费条件，借评论服务）
+
+static id ZLBCommentService(NSString *roomID) {
+    UIViewController *host = ZLBHost;
+    Protocol *protocol = NSProtocolFromString(@"IESLiveCommentService");
+    if (!host || !protocol) return nil;
+    NSMutableArray *containers = [NSMutableArray array];
+    for (id source in @[host, ZLBGet(host, @"roomConfig") ?: NSNull.null,
+                        ZLBGet(host, @"containerContext") ?: NSNull.null]) {
+        id di = ZLBGet(source, @"roomDI");
+        if (di && ![containers containsObject:di]) [containers addObject:di];
+    }
+    id context = ZLBGet(host, @"attachingDIContext");
+    Class managerClass = NSClassFromString(@"IESLiveDIManager");
+    if (context && ZLBCanCall(managerClass, @"shared", "@", "")) {
+        id manager = ((id (*)(id, SEL))objc_msgSend)(managerClass, NSSelectorFromString(@"shared"));
+        if (ZLBCanCall(manager, @"aDIForContext:", "@", "@")) {
+            id di = ((id (*)(id, SEL, id))objc_msgSend)(manager,
+                        NSSelectorFromString(@"aDIForContext:"), context);
+            if (di && ![containers containsObject:di]) [containers addObject:di];
+        }
+    }
+    for (id di in containers) {
+        id roomService = ZLBGet(di, @"roomService") ?: ZLBGet(di, @"getRoomService");
+        if (roomID.length && ![roomID isEqualToString:ZLBRoomID(roomService)]) continue;
+        for (NSString *sel in @[@"cacheObjectWithProtocol:", @"objectWithProtocol:"]) {
+            if (!ZLBCanCall(di, sel, "@", "@")) continue;
+            id service = ((id (*)(id, SEL, id))objc_msgSend)(di, NSSelectorFromString(sel), protocol);
+            NSString *ownRoom = ZLBRoomID(ZLBGet(service, @"room"));
+            if (service && (!ownRoom.length || !roomID.length || [ownRoom isEqualToString:roomID]))
+                return service;
+        }
+    }
+    return nil;
+}
+
+static void ZLBSendPhrase(NSString *phrase, NSString *roomID, void (^done)(BOOL ok)) {
+    __block BOOL finished = NO;
+    void (^finish)(BOOL) = ^(BOOL ok) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (finished) return;
+            finished = YES;
+            done(ok);
+        });
+    };
+    if (!phrase.length || phrase.length > 500) { finish(NO); return; }
+    // 正在编辑评论时不抢草稿
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:ZLBHost.viewIfLoaded ?: NSNull.null];
+    NSUInteger budget = 300;
+    while (stack.count && budget--) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if (![v isKindOfClass:UIView.class]) continue;
+        if (([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) &&
+            v.isFirstResponder) { finish(NO); return; }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    id service = ZLBCommentService(roomID);
+    NSString *selName = @"sendComment:enterSource:requestSource:trackParams:completion:";
+    if (!ZLBCanCall(service, selName, "v", "@q@@@")) { finish(NO); return; }
+    id injector = ZLBGet(service, @"injector");
+    id store = ZLBGet(injector, @"store");
+    for (id obj in @[service, injector ?: NSNull.null, store ?: NSNull.null])
+        for (NSString *key in @[@"commentForbidden", @"isBanned", @"isForbidden",
+                                @"disableComment", @"disableInputComment"])
+            if ([ZLBGet(obj, key) boolValue]) { finish(NO); return; }
+    NSString *draft = ZLBStr(ZLBGet(ZLBGet(injector, @"commentContext"), @"plainText"));
+    if (draft.length && ![draft isEqualToString:phrase]) { finish(NO); return; }
+    void (^callback)(BOOL) = ^(BOOL success) { finish(success); };
+    @try {
+        ((void (*)(id, SEL, id, long long, id, id, id))objc_msgSend)(service,
+            NSSelectorFromString(selName), phrase, 42, @"lucky_bag",
+            @{@"request_source": @"lucky_bag", @"request_page": @""}, callback);
+    } @catch (__unused NSException *e) { finish(NO); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ finish(NO); });
+}
+
+// 打开官方面板后轮询扫描，唯一参与按钮且无付费否决文案才点击
+static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
     ZLBBusy = YES;
     UIViewController *before = ZLBTopVC();
     BOOL opened = NO;
@@ -396,9 +525,11 @@ static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID) {
 
     __block NSUInteger polls = 0;
     __block BOOL finished = NO;
+    __block void (^poll)(void);
     void (^finish)(NSString *) = ^(NSString *why) {
         if (finished) return;
         finished = YES;
+        poll = nil; // 断开 poll 自引用（此前 poll 从未赋值，轮询永不执行）
         NSLog(@"[DYKiller LiveAssist] 福袋 %@ %@", lotteryID, why);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -409,15 +540,13 @@ static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID) {
             ZLBBusy = NO;
         });
     };
-    __block void (^poll)(void);
-    __block __weak void (^weakPoll)(void);
     poll = ^{
         if (finished) return;
         if (!DKPrefBool(@"DYKillerLiveLuckyBag") ||
             UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
             finish(@"开关已关/切后台，放弃"); return;
         }
-        // 点击前持续复核：仍是同一场、仍无条件、未参与
+        // 点击前持续复核：仍是同一场、未参与
         id lottery = ZLBGet(ZLBStore, @"currentLottery");
         if (![ZLBLotteryID(lottery) isEqualToString:lotteryID]) {
             finish(@"已切换场次，放弃"); return;
@@ -430,7 +559,7 @@ static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID) {
             BOOL veto = NO, submitted = NO;
             NSArray<ZLBTarget *> *targets = ZLBScanPanel(root, &veto, &submitted);
             if (submitted) { finish(@"面板显示已参与"); return; }
-            if (veto) { finish(@"面板含付费/条件文案，跳过"); return; }
+            if (veto) { finish(@"面板含付费文案，跳过（花钱不参与）"); return; }
             if (targets.count == 1) {
                 finish(ZLBActivate(targets.firstObject) ? @"已点击参与福袋" : @"点击投递失败");
                 return;
@@ -444,18 +573,40 @@ static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID) {
                     else if ([state isEqualToString:@"submitted"]) finish(@"Web 面板显示已参与");
                     else if (polls >= 14) finish(@"面板未找到唯一参与目标，跳过");
                     else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                                        dispatch_get_main_queue(), weakPoll);
+                                        dispatch_get_main_queue(), poll);
                 });
                 return;
             }
         }
         if (++polls > 14) { finish(@"面板超时未就绪，跳过"); return; }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), weakPoll);
+                       dispatch_get_main_queue(), poll);
     };
     (void)roomID;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), weakPoll);
+                   dispatch_get_main_queue(), poll);
+}
+
+// 有口令先自动发送口令（每场只发一次），再打开面板参与；发送失败也开面板
+// （面板「发送评论并参与」按钮可能由官方完成）。
+static void ZLBOpenAndJoin(NSString *lotteryID, NSString *roomID, NSString *phrase) {
+    if (!phrase.length) { ZLBOpenPanelAndJoin(lotteryID, roomID); return; }
+    if (!ZLBPhraseSent) ZLBPhraseSent = [NSMutableSet set];
+    if ([ZLBPhraseSent containsObject:lotteryID]) {
+        ZLBOpenPanelAndJoin(lotteryID, roomID);
+        return;
+    }
+    [ZLBPhraseSent addObject:lotteryID];
+    if (ZLBPhraseSent.count > 256) [ZLBPhraseSent removeAllObjects];
+    ZLBBusy = YES;
+    ZLBSendPhrase(phrase, roomID, ^(BOOL ok) {
+        ZLBBusy = NO;
+        NSLog(@"[DYKiller LiveAssist] 福袋 %@ 口令发送%@", lotteryID, ok ? @"成功" : @"未确认");
+        if (!DKPrefBool(@"DYKillerLiveLuckyBag")) return;
+        id current = ZLBGet(ZLBStore, @"currentLottery");
+        if (![ZLBLotteryID(current) isEqualToString:lotteryID]) { ZLBScheduleDrive(); return; }
+        ZLBOpenPanelAndJoin(lotteryID, roomID);
+    });
 }
 
 // 用原生接口同步完整条件后再决定；接口不可用时才退回 store 摘要判定
@@ -465,7 +616,7 @@ static void ZLBVerifyThenJoin(id lottery, NSString *lotteryID, NSString *roomID,
     if (!roomID.length || !ZLBCanCall(api, selName, "v", "@qq@")) {
         // 无完整条件接口时只信已合格的摘要；摘要不合格直接跳过，不打开面板猜
         ZLBMarkHandled(lotteryID);
-        if (summaryEligible) ZLBOpenAndJoin(lotteryID, roomID);
+        if (summaryEligible) ZLBOpenAndJoin(lotteryID, roomID, ZLBLotteryPhrase(lottery));
         else NSLog(@"[DYKiller LiveAssist] 福袋 %@ 条件不合格且无同步接口，跳过", lotteryID);
         return;
     }
@@ -497,7 +648,7 @@ static void ZLBVerifyThenJoin(id lottery, NSString *lotteryID, NSString *roomID,
             id current = ZLBGet(ZLBStore, @"currentLottery");
             if (![ZLBLotteryID(current) isEqualToString:lotteryID]) { ZLBScheduleDrive(); return; }
             ZLBMarkHandled(lotteryID);
-            ZLBOpenAndJoin(lotteryID, roomID);
+            ZLBOpenAndJoin(lotteryID, roomID, ZLBLotteryPhrase(info) ?: ZLBLotteryPhrase(lottery));
         });
     };
     @try {
@@ -593,6 +744,7 @@ static void ZLBHookSetCurrent(id self, SEL cmd, id lottery) {
 }
 static void ZLBHookViewDidAppear(id self, SEL cmd, BOOL animated) {
     ((void (*)(id, SEL, BOOL))ZLBOrigViewDidAppear)(self, cmd, animated);
+    if ([self isKindOfClass:UIViewController.class]) ZLBHost = self;
     ZLBScheduleDrive();
 }
 static void ZLBHookDidClose(id self, SEL cmd, id room, long long type) {
