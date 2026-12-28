@@ -70,10 +70,19 @@ static AWESettingItemModel *DKInteractionDisplayItem(NSString *key, NSString *ti
         return DKSettingsWithInfo(item, @"整体上移右侧头像、互动按钮和音乐，只增大音乐与进度条的间距；0 pt 为抖音原位。");
     });
 
-    DKSettingsRegister(DKKeyInteractionDisplay, ^AWESettingItemModel *{
-        return DKInteractionDisplayItem(DKKeyInteractionDisplay, @"互动按钮",
-                                        @"默认显示；隐藏只隐藏按钮内容，原位置仍可点击；移除同时取消按钮占位与点击，右侧栏其余元素按抖音原生排布收拢。");
-    });
+    NSArray<NSArray<NSString *> *> *buttonRows = @[
+        @[ DKKeyInteractionLikeDisplay, @"点赞按钮" ],
+        @[ DKKeyInteractionCommentDisplay, @"评论按钮" ],
+        @[ DKKeyInteractionFavoriteDisplay, @"收藏按钮" ],
+        @[ DKKeyInteractionShareDisplay, @"分享按钮" ],
+    ];
+    for (NSArray<NSString *> *row in buttonRows) {
+        NSString *key = row[0], *title = row[1];
+        DKSettingsRegister(key, ^AWESettingItemModel *{
+            return DKInteractionDisplayItem(key, title,
+                @"四个互动按钮各自设置，互不影响。默认显示；隐藏只隐藏按钮内容，原位置仍可点击；移除同时取消按钮占位与点击，右侧栏其余元素按抖音原生排布收拢。");
+        });
+    }
 
     DKSettingsRegister(DKKeyAvatarDisplay, ^AWESettingItemModel *{
         return DKInteractionDisplayItem(DKKeyAvatarDisplay, @"头像",
