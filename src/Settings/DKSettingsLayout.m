@@ -228,11 +228,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyProfileHideUGCGuide, @"ic_user_outlined_20"),
                 ]),
                 DKSection(@"分页", @[
-                    DKRow(DKKeyProfileRemovePostTab, @"ic_video_outlined_20"),
-                    DKRow(DKKeyProfileRemoveDailyTab, @"ic_clock_outlined_20"),
-                    DKRow(DKKeyProfileRemoveFavoriteTab, @"ic_star_outlined_20"),
-                    DKRow(DKKeyProfileRemoveLikeTab, @"ic_msgheart_outlined_20"),
-                    DKRow(DKKeyProfileRemoveFootprintTab, @"ic_location_outlined_20"),
+                    DKRow(DKKeyProfileTabsPage, @"ic_collection_outlined_20"),
                 ]),
             ]),
         ]),
@@ -498,14 +494,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
     ]);
 
-    DKSettingsLink *author = [[DKSettingsLink alloc] initWithTitle:@"作者信息"
-                                                               icon:@"ic_personcircleclean_outlined_20"
-                                                             action:DKSettingsLinkAuthor];
-
     return @[
         DKSection(@"功能", @[ interface, appearance, enhance, media, filter ]),
         [[DKSettingsSection alloc] initWithHeader:@"DYKiller" footer:kDKDisclaimer
-                                             rows:@[ tools, backup, author ]],
+                                             rows:@[ tools, backup ]],
     ];
 }
 
