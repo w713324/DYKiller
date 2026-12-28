@@ -29,8 +29,17 @@ DKInteractionIconSlot DKInteractionIconSlotForName(NSString *name) {
     }
     if (DKIconNameInFamily(name, @"icon_home_share_v2")) return DKInteractionIconShare;
     // 41.7 新样式的驼峰 v2 命名（iconHomeLikeBefore_v2 等一整套），旧族一个都匹配不上。
+    // 已点赞/已收藏的 After 族与 Before/通用族互不覆盖（族匹配只认
+    // 本名或本名加下划线后缀），必须单列，否则已点赞/已收藏图标漏映射。
     if (DKIconNameInFamily(name, @"iconHomeLikeBefore")) return DKInteractionIconLikeBefore;
+    if (DKIconNameInFamily(name, @"iconHomeLikeAfter")) return DKInteractionIconLikeAfter;
     if (DKIconNameInFamily(name, @"iconHomeComment")) return DKInteractionIconComment;
+    if (DKIconNameInFamily(name, @"iconHomeCollectBefore")) return DKInteractionIconFavoriteBefore;
+    if (DKIconNameInFamily(name, @"iconHomeCollectAfter")) return DKInteractionIconFavoriteAfter;
+    if (DKIconNameInFamily(name, @"iconHomeUnfavorite")) return DKInteractionIconFavoriteBefore;
+    if (DKIconNameInFamily(name, @"iconHomeFavoriteBefore")) return DKInteractionIconFavoriteBefore;
+    if (DKIconNameInFamily(name, @"iconHomeFavoriteAfter")) return DKInteractionIconFavoriteAfter;
+    if (DKIconNameInFamily(name, @"iconHomeFavorite")) return DKInteractionIconFavoriteAfter;
     if (DKIconNameInFamily(name, @"iconHomeCollect")) return DKInteractionIconFavoriteBefore;
     if (DKIconNameInFamily(name, @"iconHomeShare")) return DKInteractionIconShare;
     return DKInteractionIconUnknown;
