@@ -1,50 +1,64 @@
 // DKProfilePrivateWorks.m — 个人主页作品页隐藏私密作品（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 16:15:49
+// 版本日期: 2026-12-28 17:01:19
 //
-// 开关：DYKillerProfileHidePrivateWorks（DKPrefBool 读取，默认关）。
-// 开时：自己主页「作品」列表里私密（仅自己可见）作品不显示；关时原样。
-// 设置项注册由集成方负责，本文件只读开关。
+// 开关：DYKillerProfileHidePrivateWorks（DKPrefBool 读取，默认关，设置项
+// 已在 DKEnhanceSettings / DKSettingsLayout 注册）。开时自己主页「作品」
+// 列表里仅自己可见作品不显示；关时原样。
 //
-// 过滤层级（数据源层，不藏 cell、不留空位）：
-// 主页作品列表的数据控制器 AWEProfilePostworkDataController
-// （AWEListDataController 子类）写入 dataSource 前，先把私密作品从数组里
-// 剔除再交给原实现；基类 setFilteredDataSource: 同样过滤（仅限该子类
-// 实例），覆盖「已筛列表」被单独写入的路径。两处过滤幂等。
+// 0.7.7.5 真机没用的根因（41.7.0 AwemeCore 反汇编核实）：
+// 旧版只 hook setDataSource:/setFilteredDataSource:，但主页作品列表的
+// 真实写入根本不走 setter——
+// - 刷新 didFinishRefreshWithResponse:processedAwemes:error:completion:
+//   对现有 NSMutableArray dataSource 先 removeAllObjects，再
+//   addObjectsFromArray:processedAwemes，原地改数组；
+// - 加载更多 didFinishLoadMore... 经 appendAwemes:toDataSource:detail:，
+//   本体就是 [toDataSource addObjectsFromArray:awemes]；
+// - innerFeed 追加/前插经 validAwemesInList: 取有效列表后原地
+//   addObjectsFromArray:/insertObjects:atIndexes:；
+// - 只有缓存 loadCachedPostWorksIfNeed:withCompleted: 的完成块里调
+//   setDataSource:，随后一次刷新就把未过滤数据原地写回。
+// 另外旧版过滤后返回不可变 copy，而宿主会对 dataSource 调
+// removeAllObjects/addObjectsFromArray:，缓存里有私密作品时有崩溃风险。
+//
+// 现在的过滤点（全部在数据进入/同步渲染之前，无空位、不藏 cell）：
+// 1. didFinishRefresh...：过滤 processedAwemes 参数副本再交原实现；
+// 2. appendAwemes:toDataSource:detail:：过滤待追加数组；
+// 3. validAwemesInList:：过滤返回值（覆盖 append/prependValidAwemes）；
+// 4. AWEPostWorkAwemeSectionViewModel syncDataSourceWithCheckRender:：
+//    原实现读 dataManager.dataSource 做 updateByModels 前，先原地剔除
+//    私密作品（覆盖缓存下发、开关后重进主页 fetch 同步等路径）；
+// 5. setDataSource:/setFilteredDataSource: 保留兜底，返回 NSMutableArray。
 // 分页游标（maxCursor/minCursor）与 loadmoreHasMore 不动，加载更多仍按
-// 服务端游标走，不会因过滤卡住分页；作品总数标题来自服务端计数，不变。
+// 服务端游标走；作品总数标题来自服务端计数，不变。
 //
-// 接口核实（audit-41.7/classes.json，135314 类）：
-// - AWEProfilePostworkDataController < AWEListDataController，自有
-//   setDataSource:、dataSource、isCurrentUser / setIsCurrentUser:、
-//   userID / secUserID、loadMoreWithCompletion: 等均在转储中。
-// - AWEListDataController 自有 setDataSource:、setFilteredDataSource:、
-//   filteredDataSource、calculateFilteredDataSource。
-// - AWEAwemeModel 自有 status、secret、visibleType、labelPrivate、
-//   isNewestPrivateWork；status 的模型类 AWEAwemeStatusModel 自有
-//   isPrivate（无 setter，计算属性）、isFriendVisible、isNotPublic、
-//   isSelfSeeing、privacyType。转储无类型编码，字段一律 KVC 防御式读取。
+// 私密判定（反汇编核实）：AWEAwemeModel.status 为 AWEAwemeStatusModel，
+// 其 isPrivate 是 BOOL 计算属性：内部枚举==1，即 privacyType==1 且
+// partOfVisibleStatus 不在 {1,2}（部分可见）；好友可见枚举为 2/146，
+// isFriendVisible 为真、isPrivate 为假。判定以 status.isPrivate 为准，
+// isFriendVisible 真时一律保留；isPrivate 读不到时退到
+// privacyType/partOfVisibleStatus 同口径复算；status 缺失才退到模型
+// secret（NSNumber）兜底。草稿/占位/直播卡等非 AWEAwemeModel 元素保留。
 //
-// 私密判定：以 status.isPrivate 为准（仅自己可见）；好友可见 / 部分可见
-// 的 isPrivate 应为 NO，保留显示。status 缺失时才退到模型自身 secret
-// 真值兜底（status 在场时忽略 secret，避免私密账号等情形误伤整列）。
-// visibleType / labelPrivate 取值语义无从核实，不参与判定。
-// 草稿、本地占位、直播卡、推荐位等非作品元素没有 status.isPrivate，
-// 一律保留。只对 isCurrentUser 的控制器过滤，他人主页不受影响。
+// 自己主页判定：控制器须为 AWEProfilePostworkDataController；
+// isCurrentUser 标志为真，或 userID/secUserID 与 AWEUserService
+// currentLoginUser 对得上（标志在 setUserWorkContext: 才写入，缓存/
+// 刷新时序下可能还没写）；同类 ID 明确对不上时一票否决，防误伤他人
+// 主页。sync 路径额外认 ViewModel 的 isCurrentUser（同受 ID 否决约束）。
 //
 // 已知限制：
-// - 关开关后，已被过滤的当前列表不会自动恢复私密作品，需下拉刷新或
-//   重进主页（新数组写入时按新开关处理）。
-// - 若某一页作品全是私密的，过滤后列表高度不增长，滚动触发的自动
-//   加载更多可能不立即再触发，需再滑一下 / 下拉刷新；分页本身不丢。
-// - 从作品格点进详情后，详情滑动列表与格子共用同一数据源，私密作品
-//   同样被跳过（与「列表里不显示」口径一致）。
-// - 若抖音某条路径绕过 setDataSource: 直接原地改数组，本过滤不生效，
-//   需真机验证（现有广告过滤同走 setDataSource: 写入层）。
+// - 关开关后已被剔除的当前列表不自动恢复，需下拉刷新或重进主页。
+// - 某一页全是私密作品时过滤后高度不增长，自动加载更多可能需再滑
+//   一下；分页本身不丢（游标未动）。
+// - justWatched/locate 详情定位模式（AWEPostworkJustWatchedPipeline）
+//   的前插不经上述入口，详情滑动列表里仍可能带私密作品；主页格子
+//   列表不受影响。点进详情与格子共用数据源时私密作品同样被跳过。
 //
 // 纯本地：不联网、不上报、不采集 UDID。符号全 DKPP 前缀防链接冲突。
+// 诊断日志节流打印（入口名 + 本次/累计剔除数，不记作品内容）。
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <string.h>
 #import "DKUtils.h"
 
@@ -59,6 +73,23 @@ static void DKPPLog(NSString *format, ...) {
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     NSLog(@"[DYKiller ProfilePrivate] %@", message);
+}
+
+// 节流诊断：同一入口 10 秒内只打一条，带累计剔除数。
+static void DKPPLogThrottled(NSString *entry, NSUInteger removed) {
+    static NSMutableDictionary<NSString *, NSNumber *> *lastLogAt;
+    static NSUInteger totalRemoved;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lastLogAt = [NSMutableDictionary dictionary]; });
+    @synchronized (lastLogAt) {
+        totalRemoved += removed;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        NSNumber *last = lastLogAt[entry];
+        if (last && now - last.doubleValue < 10) return;
+        lastLogAt[entry] = @(now);
+        DKPPLog(@"%@ 剔除私密作品 %lu（累计 %lu）", entry,
+                (unsigned long)removed, (unsigned long)totalRemoved);
+    }
 }
 
 #pragma mark - 动态读字段
@@ -82,6 +113,23 @@ static BOOL DKPPReadBool(id object, NSString *key, BOOL *found) {
     return [value isKindOfClass:NSNumber.class] && [value boolValue];
 }
 
+// 读整数字段：读不到返回 NO 并把 *found 置 NO。
+static NSInteger DKPPReadInteger(id object, NSString *key, BOOL *found) {
+    id value = DKPPRead(object, key);
+    if (found) *found = [value isKindOfClass:NSNumber.class];
+    return [value isKindOfClass:NSNumber.class] ? [value integerValue] : 0;
+}
+
+// 读 ID 字段：NSString 原样、NSNumber 转字符串；空串与 "0" 视为无。
+static NSString *DKPPReadID(id object, NSString *key) {
+    id value = DKPPRead(object, key);
+    NSString *text = nil;
+    if ([value isKindOfClass:NSString.class]) text = value;
+    else if ([value isKindOfClass:NSNumber.class]) text = [value stringValue];
+    if (!text.length || [text isEqualToString:@"0"]) return nil;
+    return text;
+}
+
 #pragma mark - 私密判定
 
 static BOOL DKPPIsPrivateWork(id item) {
@@ -93,46 +141,142 @@ static BOOL DKPPIsPrivateWork(id item) {
 
     id status = DKPPRead(item, @"status");
     if (status) {
+        // 好友可见一律保留（与 isPrivate 本就互斥，双保险）。
+        if (DKPPReadBool(status, @"isFriendVisible", NULL)) return NO;
         BOOL found = NO;
         BOOL isPrivate = DKPPReadBool(status, @"isPrivate", &found);
         if (found) return isPrivate;
-        // status 在场但 isPrivate 读不到：不猜，保留显示。
-        return NO;
+        // isPrivate 读不到时按其内部口径复算：privacyType==1 且
+        // partOfVisibleStatus 不在 {1,2}（部分可见）。
+        BOOL typeFound = NO;
+        NSInteger privacyType = DKPPReadInteger(status, @"privacyType", &typeFound);
+        if (!typeFound) return NO;
+        if (privacyType != 1) return NO;
+        BOOL partFound = NO;
+        NSInteger part = DKPPReadInteger(status, @"partOfVisibleStatus", &partFound);
+        return !(partFound && (part == 1 || part == 2));
     }
     // status 缺失兜底：模型自身 secret 真值。
     return DKPPReadBool(item, @"secret", NULL);
 }
 
-// 控制器是否为自己主页的作品列表：类对上且 isCurrentUser 为真。
-// isCurrentUser 读不到时不滤（原样显示，宁漏勿误伤他人主页）。
-static BOOL DKPPIsOwnPostworkController(id controller) {
-    Class postworkClass = NSClassFromString(@"AWEProfilePostworkDataController");
-    if (!postworkClass || ![controller isKindOfClass:postworkClass]) return NO;
-    BOOL found = NO;
-    BOOL mine = DKPPReadBool(controller, @"isCurrentUser", &found);
-    return found && mine;
+#pragma mark - 自己主页判定
+
+// 当前登录用户 ID（userID/secUID），取不到为 nil。
+static void DKPPCurrentLoginIDs(NSString **userID, NSString **secUserID) {
+    *userID = nil;
+    *secUserID = nil;
+    Class serviceClass = NSClassFromString(@"AWEUserService");
+    SEL shared = NSSelectorFromString(@"sharedService");
+    if (!serviceClass || ![serviceClass respondsToSelector:shared]) return;
+    id service = ((id (*)(id, SEL))objc_msgSend)(serviceClass, shared);
+    id user = DKPPRead(service, @"currentLoginUser");
+    if (!user) return;
+    *userID = DKPPReadID(user, @"userID") ?: DKPPReadID(user, @"uid");
+    *secUserID = DKPPReadID(user, @"secUID") ?: DKPPReadID(user, @"secUid");
 }
 
-// 过滤数组：无私密作品时原样返回入参（不换数组身份）；有则返回新数组，
-// 不改宿主持有的原数组。
-static id DKPPFilterArray(id array) {
+// ID 裁决：1 对得上、-1 同类 ID 明确对不上、0 无从判断。
+static NSInteger DKPPIDVerdict(id controller) {
+    NSString *loginID = nil, *loginSecID = nil;
+    DKPPCurrentLoginIDs(&loginID, &loginSecID);
+    NSString *userID = DKPPReadID(controller, @"userID");
+    NSString *secUserID = DKPPReadID(controller, @"secUserID");
+    BOOL mismatch = NO;
+    if (userID && loginID) {
+        if ([userID isEqualToString:loginID]) return 1;
+        mismatch = YES;
+    }
+    if (secUserID && loginSecID) {
+        if ([secUserID isEqualToString:loginSecID]) return 1;
+        mismatch = YES;
+    }
+    return mismatch ? -1 : 0;
+}
+
+static BOOL DKPPIsPostworkController(id controller) {
+    Class postworkClass = NSClassFromString(@"AWEProfilePostworkDataController");
+    return postworkClass && [controller isKindOfClass:postworkClass];
+}
+
+// 控制器是否为自己主页的作品列表。ID 明确对不上时否决；否则认
+// isCurrentUser 标志或 ID 对得上。extraFlag 为 sync 路径 ViewModel 的
+// isCurrentUser，可空。
+static BOOL DKPPIsOwnPostworkController(id controller, BOOL extraFlag) {
+    if (!DKPPIsPostworkController(controller)) return NO;
+    NSInteger verdict = DKPPIDVerdict(controller);
+    if (verdict < 0) return NO;
+    if (verdict > 0) return YES;
+    BOOL found = NO;
+    BOOL mine = DKPPReadBool(controller, @"isCurrentUser", &found);
+    return (found && mine) || extraFlag;
+}
+
+#pragma mark - 过滤
+
+// 过滤数组：无私密作品时原样返回入参（不换数组身份）；有则返回
+// NSMutableArray 副本（宿主会对 dataSource 原地增删），不改原数组。
+static id DKPPFilterArray(id array, NSString *entry) {
     if (![array isKindOfClass:NSArray.class]) return array;
     NSArray *list = array;
     NSMutableArray *kept = nil;
+    NSUInteger removed = 0;
     for (NSUInteger i = 0; i < list.count; i++) {
         id item = list[i];
         if (DKPPIsPrivateWork(item)) {
+            removed++;
             if (!kept) kept = [[list subarrayWithRange:NSMakeRange(0, i)] mutableCopy];
         } else if (kept) {
             [kept addObject:item];
         }
     }
-    return kept ? [kept copy] : array;
+    if (!kept) return array;
+    DKPPLogThrottled(entry, removed);
+    return kept;
 }
 
-static id DKPPMaybeFilter(id controller, id array) {
-    if (!DKPPEnabled() || !DKPPIsOwnPostworkController(controller)) return array;
-    return DKPPFilterArray(array);
+// 开关 + 自己主页双门后的过滤；开关开着但身份没确认时节流记一条，
+// 方便真机排查「没生效」卡在哪一门。
+static id DKPPMaybeFilter(id controller, id array, NSString *entry) {
+    if (!DKPPEnabled()) return array;
+    if (!DKPPIsOwnPostworkController(controller, NO)) {
+        if (DKPPIsPostworkController(controller)) {
+            DKPPLogThrottled([entry stringByAppendingString:@"（跳过：非自己主页或身份未确认）"], 0);
+        }
+        return array;
+    }
+    return DKPPFilterArray(array, entry);
+}
+
+// 原地剔除控制器 dataSource 里的私密作品（sync 渲染前用）。可变数组
+// 直接删索引；不可变时换过滤后的可变副本经 setter 写回。
+static void DKPPFilterControllerInPlace(id controller, BOOL extraFlag, NSString *entry) {
+    if (!DKPPEnabled() || !DKPPIsOwnPostworkController(controller, extraFlag)) return;
+    id dataSource = DKPPRead(controller, @"dataSource");
+    if (![dataSource isKindOfClass:NSArray.class]) return;
+    NSArray *list = dataSource;
+    NSMutableIndexSet *indexes = nil;
+    for (NSUInteger i = 0; i < list.count; i++) {
+        if (DKPPIsPrivateWork(list[i])) {
+            if (!indexes) indexes = [NSMutableIndexSet indexSet];
+            [indexes addIndex:i];
+        }
+    }
+    if (!indexes) return;
+    @try {
+        if ([list isKindOfClass:NSMutableArray.class]) {
+            [(NSMutableArray *)list removeObjectsAtIndexes:indexes];
+        } else {
+            NSMutableArray *kept = [list mutableCopy];
+            [kept removeObjectsAtIndexes:indexes];
+            SEL setter = NSSelectorFromString(@"setDataSource:");
+            if ([controller respondsToSelector:setter]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(controller, setter, kept);
+            }
+        }
+        DKPPLogThrottled(entry, indexes.count);
+    } @catch (__unused NSException *exception) {
+    }
 }
 
 #pragma mark - 防御式 swizzle
@@ -211,34 +355,97 @@ static BOOL DKPPHook(Class cls, SEL selector, IMP replacement, IMP *original,
 
 static void (*DKPPOrigSetDataSource)(id, SEL, id);
 static void DKPPSetDataSource(id owner, SEL selector, id array) {
-    DKPPOrigSetDataSource(owner, selector, DKPPMaybeFilter(owner, array));
+    DKPPOrigSetDataSource(owner, selector, DKPPMaybeFilter(owner, array, @"setDataSource"));
 }
 
 static void (*DKPPOrigSetFilteredDataSource)(id, SEL, id);
 static void DKPPSetFilteredDataSource(id owner, SEL selector, id array) {
     // 挂在基类 AWEListDataController 上，靠 DKPPMaybeFilter 内的
-    // 类 + isCurrentUser 双门限定只处理自己主页作品列表，其余列表原样。
-    DKPPOrigSetFilteredDataSource(owner, selector, DKPPMaybeFilter(owner, array));
+    // 类 + 自己主页双门限定只处理自己主页作品列表，其余列表原样。
+    DKPPOrigSetFilteredDataSource(owner, selector,
+                                  DKPPMaybeFilter(owner, array, @"setFilteredDataSource"));
+}
+
+// 刷新：原实现把 processedAwemes 原地 addObjectsFromArray: 进
+// dataSource，入口处先过滤参数副本（不改调用方原数组）。
+static void (*DKPPOrigDidFinishRefresh)(id, SEL, id, id, id, id);
+static void DKPPDidFinishRefresh(id owner, SEL selector, id response,
+                                 id processedAwemes, id error, id completion) {
+    DKPPOrigDidFinishRefresh(owner, selector, response,
+                             DKPPMaybeFilter(owner, processedAwemes, @"didFinishRefresh"),
+                             error, completion);
+}
+
+// 加载更多：原实现 [toDataSource addObjectsFromArray:awemes]，
+// 入口处先过滤待追加数组。
+static void (*DKPPOrigAppendAwemes)(id, SEL, id, id, id);
+static void DKPPAppendAwemes(id owner, SEL selector, id awemes, id dataSource, id detail) {
+    DKPPOrigAppendAwemes(owner, selector,
+                         DKPPMaybeFilter(owner, awemes, @"appendAwemes"),
+                         dataSource, detail);
+}
+
+// innerFeed 追加/前插的有效列表：过滤返回值。
+static id (*DKPPOrigValidAwemesInList)(id, SEL, id);
+static id DKPPValidAwemesInList(id owner, SEL selector, id list) {
+    id result = DKPPOrigValidAwemesInList(owner, selector, list);
+    if (!DKPPEnabled() || !DKPPIsOwnPostworkController(owner, NO)) return result;
+    return DKPPFilterArray(result, @"validAwemesInList");
+}
+
+// 渲染同步：原实现读 dataManager.dataSource 组装格子前，先原地剔除。
+// 覆盖缓存下发与开关后重进主页（fetch 同步）等不经上述入口的路径。
+static void (*DKPPOrigSyncDataSource)(id, SEL, BOOL);
+static void DKPPSyncDataSource(id owner, SEL selector, BOOL checkRender) {
+    if (DKPPEnabled()) {
+        id dataManager = DKPPRead(owner, @"dataManager");
+        BOOL vmMine = DKPPReadBool(owner, @"isCurrentUser", NULL);
+        DKPPFilterControllerInPlace(dataManager, vmMine, @"syncDataSource");
+    }
+    DKPPOrigSyncDataSource(owner, selector, checkRender);
 }
 
 #pragma mark - 安装
 
 static void DKPPInstall(void) {
-    BOOL ok = YES;
-    ok &= DKPPHook(NSClassFromString(@"AWEProfilePostworkDataController"),
-                   NSSelectorFromString(@"setDataSource:"),
-                   (IMP)DKPPSetDataSource, (IMP *)&DKPPOrigSetDataSource, "v@:@");
-    ok &= DKPPHook(NSClassFromString(@"AWEListDataController"),
-                   NSSelectorFromString(@"setFilteredDataSource:"),
-                   (IMP)DKPPSetFilteredDataSource,
-                   (IMP *)&DKPPOrigSetFilteredDataSource, "v@:@");
-    if (NSClassFromString(@"AWEProfilePostworkDataController")) {
-        DKPPLog(@"hide-private-works hook 安装%@", ok ? @"完成" : @"部分跳过（见上）");
+    Class postwork = NSClassFromString(@"AWEProfilePostworkDataController");
+    struct {
+        Class cls;
+        const char *selector;
+        IMP replacement;
+        IMP *original;
+        const char *signature;
+    } hooks[] = {
+        {postwork, "setDataSource:", (IMP)DKPPSetDataSource,
+         (IMP *)&DKPPOrigSetDataSource, "v@:@"},
+        {NSClassFromString(@"AWEListDataController"), "setFilteredDataSource:",
+         (IMP)DKPPSetFilteredDataSource, (IMP *)&DKPPOrigSetFilteredDataSource, "v@:@"},
+        {postwork, "didFinishRefreshWithResponse:processedAwemes:error:completion:",
+         (IMP)DKPPDidFinishRefresh, (IMP *)&DKPPOrigDidFinishRefresh, "v@:@@@?"},
+        {postwork, "appendAwemes:toDataSource:detail:", (IMP)DKPPAppendAwemes,
+         (IMP *)&DKPPOrigAppendAwemes, "v@:@@@"},
+        {postwork, "validAwemesInList:", (IMP)DKPPValidAwemesInList,
+         (IMP *)&DKPPOrigValidAwemesInList, "@:@:@"},
+        {NSClassFromString(@"AWEPostWorkAwemeSectionViewModel"),
+         "syncDataSourceWithCheckRender:", (IMP)DKPPSyncDataSource,
+         (IMP *)&DKPPOrigSyncDataSource, "v@:B"},
+    };
+    NSUInteger installed = 0;
+    NSUInteger total = sizeof(hooks) / sizeof(hooks[0]);
+    for (NSUInteger i = 0; i < total; i++) {
+        if (DKPPHook(hooks[i].cls, NSSelectorFromString(@(hooks[i].selector)),
+                     hooks[i].replacement, hooks[i].original, hooks[i].signature)) {
+            installed++;
+        }
+    }
+    if (postwork) {
+        DKPPLog(@"hide-private-works hook 安装 %lu/%lu",
+                (unsigned long)installed, (unsigned long)total);
     }
 }
 
-// 目标类可能在 constructor 时还没加载：新 bundle 加载或回前台时补装
-//（DKPPHook 幂等，重复调用无副作用）。
+// 目标类可能在 constructor 时还没加载：新 bundle 加载、回前台或延迟
+// 数秒时补装（DKPPHook 幂等，重复调用无副作用）。
 static void DKPPRetryInstallOnLoad(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -251,6 +458,11 @@ static void DKPPRetryInstallOnLoad(void) {
         [NSNotificationCenter.defaultCenter
             addObserverForName:@"UIApplicationDidBecomeActiveNotification"
                         object:nil queue:nil usingBlock:retry];
+        for (NSNumber *delay in @[@2, @8]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ DKPPInstall(); });
+        }
     });
 }
 
