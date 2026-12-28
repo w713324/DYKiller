@@ -2,7 +2,7 @@
 // 版本日期: 2026-12-28 18:10:00
 // 接口借鉴社区同类插件（MIT）的 PK 条模块：
 // 原生 IM 推送 method/字段号、官方 PK 条无障碍标签与红蓝轨道几何；本文件为独立重写。
-// 开关：DYKillerLivePKBar（默认关）。不依赖直播数据开关：自己 hook 原生 IM 分发取比分，
+// 开关：DYKillerLivePKBar（默认关）。独立工作：自己 hook 原生 IM 分发取比分，
 // 自己扫描官方 PK 条定位；取不到比分或找不到官方条时静默隐藏，不弹任何提示。
 #import "DKLiveAssistCore.h"
 #import "DKUtils.h"
@@ -217,7 +217,7 @@ static NSUInteger ZPKField(NSString *type, NSString *name) {
         if ([field respondsToSelector:@selector(number)])
             n = ((unsigned int (*)(id, SEL))objc_msgSend)(field, @selector(number));
     } @catch (__unused NSException *e) {}
-    if (cls) cache[key] = @(n);
+    if (n) cache[key] = @(n); // field=0 是失败（类/descriptor 未就绪），不永久缓存，允许下次重试
     return n;
 }
 
@@ -744,6 +744,7 @@ static double ZPKSeamNow(DKPKNodes *nodes) {
             battle = ZPKIdentifier(ZPKProtoInt(settings, 2));
         } else {
             battle = ZPKIdentifier(ZPKProtoInt(fields, 2));
+            if (!battle) return; // battle 为 nil 不建集合、不处理（防 setWithObject:nil 崩溃）
             NSString *state = ZPKProtoInt(fields, 4);
             if ([state isEqual:@"1"]) {
                 if (![battle isEqual:self.battle] && ![self.battleRefs containsObject:battle]) {
