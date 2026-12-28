@@ -1,30 +1,11 @@
 # DYKiller
 
-> DY测试版本 41.5.0
+> DY测试版本 41.7.0
 >
-> 无液态玻璃维护版（0.7.7.1）：基于上游 0.7.7，全部液态玻璃实现与设置页已移除，不再需要 iOS 26 SDK / Mac 才能构建；玻璃相关功能走原生界面，提示卡片与设置搜索改用系统模糊材质。
+> 无液态玻璃维护版（0.7.7.2）：基于上游 0.7.7，全部液态玻璃实现与设置页已移除，不再需要 iOS 26 SDK / Mac 才能构建；玻璃相关功能走原生界面，提示卡片与设置搜索改用系统模糊材质。
 
 
 
-## 致谢
-
-### 作者
-
-- @huami1314
-- @pxx917144686
-- @Wtrwx
-- @嘉嘉
-- @VexCove
-
-### 参考项目
-
-- [github.com/Wtrwx/DYYY](https://github.com/Wtrwx/DYYY)
-- [github.com/huami1314/DYYY](https://github.com/huami1314/DYYY)
-- [github.com/VexCove/DYYY](https://github.com/VexCove/DYYY)
-- pxx917144686 的 DYYY++ 项目
-- pxx917144686 的 FLEX++ 项目
-- DY图层
-- DY优化
 
 ## 免责声明
 
@@ -34,10 +15,7 @@
 
 本项目基于 [MIT License](LICENSE) 开源。
 
-Copyright (c) 2026 Hierarch
 
 
-> 发布频道 https://t.me/DYKiller
 
 
-感谢赞助：[赞助入口](https://github.com/HierarchThurs/DYKiller/wiki/donate)
