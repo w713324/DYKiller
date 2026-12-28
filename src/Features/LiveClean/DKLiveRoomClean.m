@@ -322,9 +322,10 @@ static void DKLRApplyKeyToView(UIView *view, NSString *key) {
 // 房间按钮组：IESLiveButton（含 HTSLiveButton）按 accessibilityLabel
 // 判定归属开关；关闭按钮另认直属 HTSLive4LayerContainerView（DYYY 同款）。
 static NSString *DKLRButtonKeyForView(UIView *view) {
+    // 类可能晚于首次调用才加载：查不到不缓存 nil，每次重试，
+    // 查到后才固定下来（dispatch_once 会把 nil 永久缓存住）。
     static Class buttonClass;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ buttonClass = NSClassFromString(@"IESLiveButton"); });
+    if (!buttonClass) buttonClass = NSClassFromString(@"IESLiveButton");
     if (!buttonClass || ![view isKindOfClass:buttonClass]) return nil;
     NSString *label = view.accessibilityLabel;
     if ([label isEqualToString:@"退出清屏"]) return DKLRKeyHideClearButton;
@@ -342,6 +343,17 @@ static void DKLRApplyToView(UIView *view) {
     if (![view isKindOfClass:UIView.class]) return;
     NSString *key = DKLRKeyForObject(view) ?: DKLRButtonKeyForView(view);
     if (key) DKLRApplyKeyToView(view, key);
+}
+
+// 本组开关是否全关（类名表开关 + 房间按钮组开关）。
+static BOOL DKLRAllSwitchesOff(void) {
+    for (NSString *key in DKLRTargets()) {
+        if (DKPrefBool(key)) return NO;
+    }
+    return !DKPrefBool(DKLRKeyHideClearButton) &&
+           !DKPrefBool(DKLRKeyHideMirrorButton) &&
+           !DKPrefBool(DKLRKeyHideFullscreenButton) &&
+           !DKPrefBool(DKLRKeyHideCloseButton);
 }
 
 // 扫窗口视图树立即应用/恢复（开关变更、回前台时）。
@@ -565,7 +577,9 @@ __attribute__((constructor)) static void DKLRConstructor(void) {
                         dispatch_async(dispatch_get_main_queue(), ^{
                             DKLRInstall();
                             DKLRRefreshLastValues();
-                            DKLRSweep();
+                            // 全关时前台不清扫整棵视图树（关开关的恢复
+                            // 走下面的 defaults 变化清扫，不受此影响）。
+                            if (!DKLRAllSwitchesOff()) DKLRSweep();
                         });
                     }];
         [NSNotificationCenter.defaultCenter
