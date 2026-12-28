@@ -538,7 +538,7 @@ static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnab
 static NSString *const DKKeyChatRecall = @"DYKillerChatRecall";
 // 聊天页常显对方在线状态。
 static NSString *const DKKeyChatOnlineStatus = @"DYKillerChatOnlineStatus";
-// 聊天页显示对方正在输入状态。
+// 屏蔽自己的输入状态上报，对方看不到你正在输入。
 static NSString *const DKKeyChatTypingStatus = @"DYKillerChatTypingStatus";
 // 私信消息左划引用回复。
 static NSString *const DKKeyChatSwipeQuote = @"DYKillerChatSwipeQuote";
@@ -557,5 +557,19 @@ static NSString *const DKKeyNearbyHideGroupBuy = @"DYKillerNearbyHideGroupBuy";
 static NSString *const DKKeyLiveViewerCount = @"DYKillerLiveViewerCount";
 // 直播间浮层显示已开播时长。
 static NSString *const DKKeyLiveDuration = @"DYKillerLiveDuration";
+// 直播间隐藏进房/关注等横幅提示。
+static NSString *const DKKeyLiveHideEnterNotice = @"DYKillerLiveHideEnterNotice";
+// 直播间隐藏全屏礼物特效。
+static NSString *const DKKeyLiveHideGiftEffect = @"DYKillerLiveHideGiftEffect";
+// 直播间隐藏点赞爱心动画。
+static NSString *const DKKeyLiveHideDiggAnimation = @"DYKillerLiveHideDiggAnimation";
+// 直播间隐藏聊天公屏。
+static NSString *const DKKeyLiveHidePublicScreen = @"DYKillerLiveHidePublicScreen";
+// 直播间隐藏飘屏弹幕。
+static NSString *const DKKeyLiveHideDanmaku = @"DYKillerLiveHideDanmaku";
+// 直播间隐藏底部输入框与互动栏。
+static NSString *const DKKeyLiveHideBottomBar = @"DYKillerLiveHideBottomBar";
+// 直播间隐藏顶部主播信息栏。
+static NSString *const DKKeyLiveHideAnchorInfo = @"DYKillerLiveHideAnchorInfo";
 
 #endif /* DKKeys_h */
