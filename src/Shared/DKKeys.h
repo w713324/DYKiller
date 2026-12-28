@@ -540,6 +540,8 @@ static NSString *const DKKeyChatRecall = @"DYKillerChatRecall";
 static NSString *const DKKeyChatOnlineStatus = @"DYKillerChatOnlineStatus";
 // 屏蔽自己的输入状态上报，对方看不到你正在输入。
 static NSString *const DKKeyChatTypingStatus = @"DYKillerChatTypingStatus";
+// 屏蔽已读：不上传自己的已读记录，对方看不到我已读（本地照常标已读）。
+static NSString *const DKKeyChatBlockReadReceipt = @"DYKillerChatBlockReadReceipt";
 // 私信消息左划引用回复。
 static NSString *const DKKeyChatSwipeQuote = @"DYKillerChatSwipeQuote";
 // 进别人主页不提交访客记录。
@@ -605,8 +607,6 @@ static NSString *const DKKeyLiveHideMirrorButton = @"DYKillerLiveHideMirrorButto
 static NSString *const DKKeyLiveHideFullscreenButton = @"DYKillerLiveHideFullscreenButton";
 // 直播间隐藏关闭按钮。
 static NSString *const DKKeyLiveHideCloseButton = @"DYKillerLiveHideCloseButton";
-// 直播间数据面板入口。
-static NSString *const DKKeyLiveData = @"DYKillerLiveData";
 // PK 进度条精确比分。
 static NSString *const DKKeyLivePKBar = @"DYKillerLivePKBar";
 // 红包助手（只抢明确免费无条件红包）。
