@@ -136,14 +136,22 @@ static void DKCEtypingForceStopReport(id manager) {
         DKCEtypingSetLastState(manager, 0);
         return;
     }
+    NSString *savedText = nil;
+    BOOL textCleared = NO;
     @try {
-        NSString *savedText = ((id (*)(id, SEL))objc_msgSend)(manager, textSel);
+        savedText = ((id (*)(id, SEL))objc_msgSend)(manager, textSel);
         ((void (*)(id, SEL, id))objc_msgSend)(manager, setTextSel, @"");
+        textCleared = YES;
         ((void (*)(id, SEL, BOOL))objc_msgSend)(manager, setMarkSel, NO);
         DKCEorigPReportInputState(manager, NSSelectorFromString(@"p_reportInputState"));
-        ((void (*)(id, SEL, id))objc_msgSend)(manager, setTextSel, savedText);
         DKCElog(@"typing-status 已补发停止上报（state=0）");
     } @catch (__unused NSException *exception) {
+    } @finally {
+        // 原实现抛异常也不能把 currentText 留在临时清空状态。
+        if (textCleared) {
+            @try { ((void (*)(id, SEL, id))objc_msgSend)(manager, setTextSel, savedText); }
+            @catch (__unused NSException *exception) {}
+        }
     }
     DKCEtypingSetLastState(manager, 0);
 }
