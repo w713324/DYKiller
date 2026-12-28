@@ -128,7 +128,7 @@ static AWESettingItemModel *DKUnreadBadgeSwitch(NSString *key, NSString *title, 
     %init;
     DKSettingsRegister(DKKeyTabBarRemoveBadge, ^AWESettingItemModel *{
         return DKUnreadBadgeSwitch(DKKeyTabBarRemoveBadge, @"移除底栏未读红点",
-            @"底栏各按钮上的红点、数字与文字角标都不显示，悬浮玻璃底栏一并生效。只是不显示，未读状态不变；关闭后立即恢复。");
+            @"底栏各按钮上的红点、数字与文字角标都不显示。只是不显示，未读状态不变；关闭后立即恢复。");
     });
     DKSettingsRegister(DKKeyTopBarRemoveBadge, ^AWESettingItemModel *{
         return DKUnreadBadgeSwitch(DKKeyTopBarRemoveBadge, @"移除顶栏未读红点",
