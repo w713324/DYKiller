@@ -1,8 +1,11 @@
-// DKProfileTabCatalog.m — 个人主页分页目录：身份为 profileTabType，旧五项沿用原开关键。
+// DKProfileTabCatalog.m — 个人主页分页目录：身份为 profileTabType/tabId，旧五项沿用原开关键。
+// 41.7 起主页分页走 primaryTabInfos 组装路径（AWEProfileTabStructModel，身份 tabId），
+// tabArray 不再是显示数据源；两条路径都收录，身份空间一致。
 
 #import "DKProfileTabCatalog.h"
 #import "DKKeys.h"
 #import "DouyinHeaders.h"
+#import <objc/runtime.h>
 
 DKCatalog *DKProfileTabCatalog(void) {
     static DKCatalog *catalog;
@@ -45,20 +48,66 @@ static id DKProfileTabValue(id object, NSString *key) {
     @catch (__unused NSException *exception) { return nil; }
 }
 
-static NSString *DKProfileTabString(id object, NSString *key) {
-    id value = DKProfileTabValue(object, key);
+static NSString *DKProfileTabCleanTitle(id value) {
+    if ([value isKindOfClass:NSArray.class]) {
+        // 平行标题元素可能是 [标题, 选中标题] 一类数组，取首个字符串。
+        for (id item in (NSArray *)value) {
+            NSString *title = DKProfileTabCleanTitle(item);
+            if (title) return title;
+        }
+        return nil;
+    }
     if (![value isKindOfClass:NSString.class]) return nil;
-    NSString *title = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *title = [(NSString *)value stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return title.length ? title : nil;
 }
 
+static NSString *DKProfileTabString(id object, NSString *key) {
+    return DKProfileTabCleanTitle(DKProfileTabValue(object, key));
+}
+
 // 模型自身的标题字段名随版本可能变化，按常见字段顺序探。
+// tabShowName/name 是结构体模型的服务端原名，不带数量装饰，优先于平行标题。
 static NSString *DKProfileTabModelTitle(id tab) {
-    for (NSString *key in @[ @"title", @"tabTitle", @"name", @"displayTitle", @"text" ]) {
+    for (NSString *key in @[ @"tabShowName", @"name", @"title", @"tabTitle", @"displayTitle", @"text" ]) {
         NSString *title = DKProfileTabString(tab, key);
         if (title) return title;
     }
     return nil;
+}
+
+// 直接读 ivar，避免 valueForKey:@"tabTitles" 触发 tabTitles 方法
+// （41.7 该方法会转 primaryTabInfos，与收录互相递归）。
+static NSArray *DKProfileTabIvarArray(id object, const char *name) {
+    if (!object) return nil;
+    Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
+    if (!ivar) return nil;
+    id value = object_getIvar(object, ivar);
+    return [value isKindOfClass:NSArray.class] ? value : nil;
+}
+
+// helper 的平行标题数组：assembledTabTitles（41.7 组装路径）优先，其次 _tabTitles ivar。
+static NSArray *DKProfileTabParallelTitles(id helper, NSUInteger count) {
+    NSArray *titles = nil;
+    if ([helper respondsToSelector:@selector(assembledTabTitles)]) {
+        id value = DKProfileTabValue(helper, @"assembledTabTitles");
+        if ([value isKindOfClass:NSArray.class]) titles = value;
+    }
+    if (!titles) titles = DKProfileTabIvarArray(helper, "_tabTitles");
+    return titles.count == count ? titles : nil;
+}
+
+static void DKProfileTabRecordOne(DKCatalog *catalog, NSInteger type, NSString *title) {
+    NSString *identifier = [NSString stringWithFormat:@"%ld", (long)type];
+    if ([catalog containsIdentifier:identifier]) return;
+    NSString *legacy = DKProfileTabLegacyKey(type);
+    NSString *raw = [catalog rawTitleWithTitle:title detail:nil identifier:identifier];
+    if (!raw.length && !legacy) {
+        // 拿不到标题的新分页也入列，名称可改，避免新分页永远没开关。
+        raw = [NSString stringWithFormat:@"分页类型 %ld", (long)type];
+    }
+    [catalog recordIdentifier:identifier raw:raw legacy:legacy group:0 admit:nil];
 }
 
 void DKProfileTabRecord(id helper, NSArray *tabs) {
@@ -68,30 +117,37 @@ void DKProfileTabRecord(id helper, NSArray *tabs) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKProfileTabRecord(helper, snapshot); });
         return;
     }
-    // tabTitles 与 tabArray 平行生成，长度一致时按下标取标题最可靠。
-    id titles = DKProfileTabValue(helper, @"tabTitles");
-    NSArray *tabTitles = [titles isKindOfClass:NSArray.class] && [(NSArray *)titles count] == tabs.count
-        ? titles : nil;
+    NSArray *tabTitles = DKProfileTabParallelTitles(helper, tabs.count);
     DKCatalog *catalog = DKProfileTabCatalog();
     [tabs enumerateObjectsUsingBlock:^(id tab, NSUInteger index, __unused BOOL *stop) {
         if (![tab respondsToSelector:@selector(profileTabType)]) return;
         NSInteger type = [(AWEUserProfileTabModel *)tab profileTabType];
-        NSString *identifier = [NSString stringWithFormat:@"%ld", (long)type];
-        if ([catalog containsIdentifier:identifier]) return;
-        NSString *legacy = DKProfileTabLegacyKey(type);
-        NSString *title = nil;
-        id parallel = tabTitles[index];
-        if ([parallel isKindOfClass:NSString.class]) {
-            title = [(NSString *)parallel stringByTrimmingCharactersInSet:
-                NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (!title.length) title = nil;
+        NSString *title = DKProfileTabModelTitle(tab)
+            ?: DKProfileTabCleanTitle(tabTitles ? tabTitles[index] : nil);
+        DKProfileTabRecordOne(catalog, type, title);
+    }];
+}
+
+void DKProfileTabRecordInfos(id helper, NSArray *infos) {
+    if (![infos isKindOfClass:NSArray.class] || !infos.count) return;
+    if (!NSThread.isMainThread) {
+        NSArray *snapshot = [infos copy];
+        dispatch_async(dispatch_get_main_queue(), ^{ DKProfileTabRecordInfos(helper, snapshot); });
+        return;
+    }
+    NSArray *tabTitles = DKProfileTabParallelTitles(helper, infos.count);
+    DKCatalog *catalog = DKProfileTabCatalog();
+    [infos enumerateObjectsUsingBlock:^(id info, NSUInteger index, __unused BOOL *stop) {
+        NSInteger type;
+        if ([info respondsToSelector:@selector(tabId)]) {
+            type = [(AWEProfileTabStructModel *)info tabId];
+        } else if ([info respondsToSelector:@selector(profileTabType)]) {
+            type = [(AWEUserProfileTabModel *)info profileTabType];
+        } else {
+            return;
         }
-        if (!title) title = DKProfileTabModelTitle(tab);
-        NSString *raw = [catalog rawTitleWithTitle:title detail:nil identifier:identifier];
-        if (!raw.length && !legacy) {
-            // 拿不到标题的新分页也入列，名称可改，避免新分页永远没开关。
-            raw = [NSString stringWithFormat:@"分页类型 %ld", (long)type];
-        }
-        [catalog recordIdentifier:identifier raw:raw legacy:legacy group:0 admit:nil];
+        NSString *title = DKProfileTabModelTitle(info)
+            ?: DKProfileTabCleanTitle(tabTitles ? tabTitles[index] : nil);
+        DKProfileTabRecordOne(catalog, type, title);
     }];
 }
