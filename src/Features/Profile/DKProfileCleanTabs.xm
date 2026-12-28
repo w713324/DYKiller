@@ -6,6 +6,7 @@
 #import "DKKeys.h"
 #import "DKProfileClean.h"
 #import "DKProfileSettingsEntry.h"
+#import "DKProfileTabCatalog.h"
 #import "DKUtils.h"
 #import <objc/runtime.h>
 
@@ -13,21 +14,9 @@
 static NSHashTable *gDKProfileTabComponents;
 static NSString *gDKProfileTabLastFilter;
 
-static NSString *DKProfileTabKey(NSInteger type) {
-    switch (type) {
-        case 0: return DKKeyProfileRemovePostTab;
-        case 38: return DKKeyProfileRemoveDailyTab;
-        case 16: return DKKeyProfileRemoveFavoriteTab;
-        case 2: return DKKeyProfileRemoveLikeTab;
-        case 46: return DKKeyProfileRemoveFootprintTab;
-        default: return nil;
-    }
-}
-
 static BOOL DKProfileTabRemoved(id tab) {
     if (![tab respondsToSelector:@selector(profileTabType)]) return NO;
-    NSString *key = DKProfileTabKey([(AWEUserProfileTabModel *)tab profileTabType]);
-    return key && DKPrefBool(key);
+    return DKPrefBool(DKProfileTabRemoveKey([(AWEUserProfileTabModel *)tab profileTabType]));
 }
 
 static BOOL DKProfileTabHelperMine(AWEUserProfileTabHelper *helper) {
@@ -93,6 +82,7 @@ NSString *DKProfileCleanTabsStatus(void) {
         NSArray *tabs = [helper respondsToSelector:@selector(tabArray)] ? [helper tabArray] : nil;
         [out appendFormat:@"  当前分页类型=[%@]\n", DKProfileTabTypes(tabs)];
     }
+    [DKProfileTabCatalog() appendStatusTo:out];
     return out;
 }
 
@@ -101,6 +91,7 @@ NSString *DKProfileCleanTabsStatus(void) {
 - (NSArray *)tabArray {
     NSArray *tabs = %orig;
     if (![tabs isKindOfClass:NSArray.class] || !tabs.count || !DKProfileTabHelperMine(self)) return tabs;
+    DKProfileTabRecord(self, tabs);
     return DKProfileTabFilter(self, tabs);
 }
 
