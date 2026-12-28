@@ -123,6 +123,9 @@ NSString *DKDoubleColumnImmersionStatus(void) {
 
 %end
 
+// 该方法并非每版抖音都有：类无此方法时不装 hook，否则 %orig 无原实现可调会崩。
+%group DKDoubleColumnInsetHooks
+
 %hook AWEDCFeedListViewController
 
 - (UIEdgeInsets)awelistkit_insetAtSectionIndex:(NSInteger)section {
@@ -136,3 +139,13 @@ NSString *DKDoubleColumnImmersionStatus(void) {
 }
 
 %end
+
+%end
+
+%ctor {
+    %init;
+    if (class_getInstanceMethod(NSClassFromString(@"AWEDCFeedListViewController"),
+                                @selector(awelistkit_insetAtSectionIndex:))) {
+        %init(DKDoubleColumnInsetHooks);
+    }
+}
