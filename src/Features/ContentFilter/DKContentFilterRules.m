@@ -140,15 +140,19 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
             [removed addIndex:index]; counts.ads++; counts.adReasons |= reason;
         } else if (DKFilterIsClass(model, @"AWEAwemeModel") && recommended
                    && DKFilterIsRecommended(model, source, &counts)) {
-            if (DKFilterIsLive(model)) {
-                if (live) { [removed addIndex:index]; counts.live++; }
-            } else if (music && DKFilterObject(model, @selector(musicCard))) {
+            BOOL isLive = DKFilterIsLive(model);
+            // 移除直播开时直播模型在此移除、不再走后续判定；关时不整段
+            // 跳过，继续落到时限/低赞判定（音乐/卡片/图文/商家笔记仍只
+            // 管非直播模型，广告仍由上面的 reason 分支与 !reason 门控）。
+            if (isLive && live) {
+                [removed addIndex:index]; counts.live++;
+            } else if (!isLive && music && DKFilterObject(model, @selector(musicCard))) {
                 [removed addIndex:index]; counts.music++;
-            } else if (cards && DKFilterSpecialCard(model, &kind) && (cards & DKFilterCardBit(kind))) {
+            } else if (!isLive && cards && DKFilterSpecialCard(model, &kind) && (cards & DKFilterCardBit(kind))) {
                 [removed addIndex:index]; counts.cards[kind]++;
-            } else if (article && DKFilterIsArticle(model)) {
+            } else if (!isLive && article && DKFilterIsArticle(model)) {
                 [removed addIndex:index]; counts.articles++;
-            } else if (notes && DKFilterIsMerchantNote(model)) {
+            } else if (!isLive && notes && DKFilterIsMerchantNote(model)) {
                 [removed addIndex:index]; counts.merchantNotes++;
             } else if (!reason && (timeLimit || likes)) {
                 // 时限与低赞顺序判定：超时先移除，未超时再看点赞（广告不走这两项）。
