@@ -4,7 +4,8 @@
 
 static BOOL DKFilterBatchEnabled(DKFilterConfig config) {
     return config.lowLikes || config.removeLive || config.removeAds || config.removeMusic
-        || config.removeCards || config.removeArticles || config.removeMerchantNotes;
+        || config.removeCards || config.removeArticles || config.removeMerchantNotes
+        || config.timeLimitDays > 0;
 }
 
 // 原生转换之后执行的阶段：直播在转换前移除，其余规则看转换后的作品。
