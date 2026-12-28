@@ -118,8 +118,10 @@ static BOOL DKCatalogModeAdjusted(NSUserDefaults *defaults, NSString *key) {
         NSString *raw = DKCatalogStringField(value, @"raw") ?: DKCatalogStringField(value, @"title");
         NSString *legacy = DKCatalogStringField(value, @"legacy");
         if (![self isValidIdentifier:identifier] || _index[identifier]) continue;
-        if (!raw.length && !legacy.length) continue;
+        // 先清洗 legacy 再判断保留：顺序反了会留下 raw=nil、legacy 被清成
+        // nil 的无名条目（损坏条目靠一个不在表内的 legacy 混过保留判断）。
         if (![_legacyKeys containsObject:legacy]) legacy = nil;
+        if (!raw.length && !legacy.length) continue;
         DKCatalogEntry *entry = [[DKCatalogEntry alloc] initWithIdentifier:identifier raw:raw legacy:legacy
                                                                      group:[self validGroup:value[@"group"]]];
         [self insertEntry:entry];
