@@ -1,6 +1,7 @@
 // DKMediaLivePhoto.m — 把静态图与视频写成同一 content identifier 的实况照片对。
 #import "DKMediaLivePhoto.h"
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CMMetadata.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
