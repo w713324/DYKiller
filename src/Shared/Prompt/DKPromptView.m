@@ -292,22 +292,10 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
     self.material.layer.cornerRadius = blur ? 21.0 : 0.0;
     self.material.layer.cornerCurve = kCACornerCurveContinuous;
     self.material.clipsToBounds = blur;
-    if (@available(iOS 26.0, *)) {
-        self.material.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:21.0]];
-    }
 }
 
 - (UIVisualEffect *)dk_targetEffect {
-    if (self.materialKind != DKPromptMaterialBlur && DKGlassOSAvailable()) {
-        if (@available(iOS 26.0, *)) {
-            BOOL clear = self.materialKind == DKPromptMaterialClear;
-            UIGlassEffect *effect = [UIGlassEffect effectWithStyle:clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
-            effect.tintColor = clear ? DKGlassTintForStyle(self.style) : nil;
-            effect.interactive = YES;
-            return effect;
-        }
-    }
+    // 无液态玻璃版：提示卡片统一用系统模糊材质。
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial];
 }
 
