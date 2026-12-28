@@ -1,6 +1,9 @@
 // DKProfileCleanSettings.xm — 个人主页精简的设置项：三档单选与分页移除开关，改值后立即刷新所属部分。
 
 #import "DKProfileClean.h"
+#import "DKProfileTabCatalog.h"
+#import "DKCatalogSettings.h"
+#import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 
@@ -48,6 +51,45 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
     return item;
 }
 
+
+// 分页目录页：旧五项常驻，新分页类型在个人主页遇到后自动收录、逐项生成移除开关。
+static void DKProfileTabsOpen(UIViewController *presenter) {
+    DKCatalog *catalog = DKProfileTabCatalog();
+    NSMutableArray<AWESettingItemModel *> *rows = [NSMutableArray array];
+    NSMutableSet<NSString *> *shown = [NSMutableSet set];
+    NSArray<NSArray<NSString *> *> *legacy = @[
+        @[ DKKeyProfileRemovePostTab, @"作品" ], @[ DKKeyProfileRemoveDailyTab, @"日常" ],
+        @[ DKKeyProfileRemoveFavoriteTab, @"收藏" ], @[ DKKeyProfileRemoveLikeTab, @"喜欢" ],
+        @[ DKKeyProfileRemoveFootprintTab, @"足迹" ],
+    ];
+    for (NSArray<NSString *> *entry in legacy) {
+        [shown addObject:entry[0]];
+        [rows addObject:DKProfileCleanTabItem(entry[0],
+            [NSString stringWithFormat:@"移除%@", entry[1]],
+            [NSString stringWithFormat:@"移除个人主页的「%@」分页，其余分页随之重排。全部分页都移除时保持原样。", entry[1]])];
+    }
+    for (DKCatalogEntry *entry in catalog.entries) {
+        NSString *key = [catalog modeKeyForEntry:entry];
+        if ([shown containsObject:key]) continue;
+        [shown addObject:key];
+        NSString *title = [catalog titleForEntry:entry] ?: entry.identifier;
+        [rows addObject:DKProfileCleanTabItem(key,
+            [NSString stringWithFormat:@"移除%@", title],
+            [NSString stringWithFormat:@"移除个人主页的「%@」分页（自动收录），其余分页随之重排。全部分页都移除时保持原样。", title])];
+    }
+    NSMutableArray<AWESettingSectionModel *> *sections = [NSMutableArray array];
+    [sections addObject:DKSettingsMakeSection(@"已收录分页", nil, rows)];
+    if (catalog.entries.count) {
+        AWESettingItemModel *rename = DKCatalogRenameItem(DKKeyProfileTabRenamePage, @[ catalog ],
+            @"给不直观的分页起一个自己看得懂的名字。",
+            @"先打开个人主页，再回来命名。");
+        [sections addObject:DKSettingsMakeSection(@"名称", nil, @[ rename ])];
+    }
+    NSString *note = @"打开个人主页时自动收录遇到的分页，新分页会出现在这里逐项开关；"
+        @"作品、日常、收藏、喜欢、足迹沿用原来的开关。";
+    DKSettingsPushNotedSections(presenter, @"分页", note, sections);
+}
+
 %ctor {
     NSArray<NSArray<NSString *> *> *choices = @[
         // 顶栏
@@ -80,13 +122,6 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
         DKSettingsRegister(key, ^AWESettingItemModel *{ return DKProfileCleanChoiceItem(key, title, info); });
     }
 
-    NSArray<NSArray<NSString *> *> *tabs = @[
-        @[ DKKeyProfileRemovePostTab, @"移除作品", @"作品" ],
-        @[ DKKeyProfileRemoveDailyTab, @"移除日常", @"日常" ],
-        @[ DKKeyProfileRemoveFavoriteTab, @"移除收藏", @"收藏" ],
-        @[ DKKeyProfileRemoveLikeTab, @"移除喜欢", @"喜欢" ],
-        @[ DKKeyProfileRemoveFootprintTab, @"移除足迹", @"足迹" ],
-    ];
     DKSettingsRegister(DKKeyProfileRemoveServiceArea, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyProfileRemoveServiceArea, @"移除主页功能区",
             @"移除个人主页的功能区（观看历史、稍后再看、全部功能等入口所在的一整行），下方内容随之上移，不占位。"
@@ -95,9 +130,37 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
         return item;
     });
 
-    for (NSArray<NSString *> *entry in tabs) {
-        NSString *key = entry[0], *title = entry[1];
-        NSString *info = [NSString stringWithFormat:@"移除个人主页的「%@」分页，其余分页随之重排。全部分页都移除时保持原样。", entry[2]];
-        DKSettingsRegister(key, ^AWESettingItemModel *{ return DKProfileCleanTabItem(key, title, info); });
-    }
+    DKSettingsRegister(DKKeyProfileTabsPage, ^{
+        AWESettingItemModel *item = DKMakeAction(DKKeyProfileTabsPage, @"分页目录", nil,
+            ^(__unused AWESettingItemModel *row, UIViewController *presenter) {
+                DKProfileTabsOpen(presenter);
+            });
+        DKSettingsWithValues(item, DKCatalogValues(DKProfileTabCatalog()),
+            ^NSString *(NSArray *stored, BOOL brief) {
+                // 存值依次为：新分页开关前缀族、改名前缀族、旧五项开关。
+                DKCatalog *catalog = DKProfileTabCatalog();
+                NSMutableArray<NSString *> *removed = [NSMutableArray array];
+                NSDictionary *modes = stored.count && [stored[0] isKindOfClass:NSDictionary.class]
+                    ? stored[0] : @{};
+                for (NSString *identifier in modes) {
+                    if ([modes[identifier] boolValue]) {
+                        [removed addObject:[catalog titleForIdentifier:identifier legacy:nil]
+                            ?: identifier];
+                    }
+                }
+                [catalog.legacyKeys enumerateObjectsUsingBlock:^(NSString *key, NSUInteger index,
+                                                                  __unused BOOL *stop) {
+                    NSUInteger at = index + 2;
+                    if (at < stored.count && [stored[at] isKindOfClass:NSNumber.class]
+                        && [stored[at] boolValue]) {
+                        [removed addObject:[catalog legacyTitleForKey:key] ?: key];
+                    }
+                }];
+                if (!removed.count) return @"未移除分页";
+                return brief ? [NSString stringWithFormat:@"移除 %lu 项", (unsigned long)removed.count]
+                             : [NSString stringWithFormat:@"移除%@",
+                                   [removed componentsJoinedByString:@"、"]];
+            });
+        return DKSettingsOnChange(item, DKProfileCleanOnMain(DKProfileCleanTabsRefresh));
+    });
 }
