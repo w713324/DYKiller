@@ -22,9 +22,14 @@ NSString *DKProfileTabLegacyKey(NSInteger type);
 NSString *DKProfileTabRemoveKey(NSInteger type);
 
 /// 收录一批分页（helper 为 AWEUserProfileTabHelper，tabs 为其 tabArray 原始数组）。
-/// 标题优先取 helper 的 tabTitles 平行数组，其次探模型自身的标题字段；都没有时已知类型用语义名、
+/// 标题优先取模型自身的标题字段，其次 helper 的平行标题数组；都没有时已知类型用语义名、
 /// 新类型以「分页类型 N」入列，可在设置里改名。非主线程调用时自动转主线程。
 void DKProfileTabRecord(id helper, NSArray *tabs);
+
+/// 收录 41.7 primaryTabInfos 路径的一批分页（infos 为 AWEProfileTabStructModel 数组，
+/// 身份为 tabId，与 profileTabType 同一类型空间）。标题优先 tabShowName/name，
+/// 其次 assembledTabTitles 平行数组。非主线程调用时自动转主线程。
+void DKProfileTabRecordInfos(id helper, NSArray *infos);
 
 #ifdef __cplusplus
 }
