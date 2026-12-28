@@ -256,6 +256,6 @@ static void DKPlusIconShowDialog(AWESettingItemModel *item, UIViewController *pr
         DKSettingsOnChange(item, ^{ DKPlusIconReload(); });
         return DKSettingsWithInfo(item,
             @"从相册选一张图片裁成圆形，作为拍摄按钮的图标；需在「拍摄按钮」中选择「自定义图片」。"
-            @"悬浮玻璃底栏与抖音原生底栏都生效；点「清除」删除图片并把「拍摄按钮」改回默认。");
+            @"在抖音原生底栏生效；点「清除」删除图片并把「拍摄按钮」改回默认。");
     });
 }
