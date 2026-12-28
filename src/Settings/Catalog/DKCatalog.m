@@ -122,6 +122,9 @@ static BOOL DKCatalogModeAdjusted(NSUserDefaults *defaults, NSString *key) {
         // nil 的无名条目（损坏条目靠一个不在表内的 legacy 混过保留判断）。
         if (![_legacyKeys containsObject:legacy]) legacy = nil;
         if (!raw.length && !legacy.length) continue;
+        // 与登记路径同口径：同一旧设置键只列一项，落盘里后续重复 legacy
+        // 直接跳过（首项保留）；被跳过项的身份日后登记时会并入首项。
+        if (legacy.length && _legacyIndex[legacy]) continue;
         DKCatalogEntry *entry = [[DKCatalogEntry alloc] initWithIdentifier:identifier raw:raw legacy:legacy
                                                                      group:[self validGroup:value[@"group"]]];
         [self insertEntry:entry];
