@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 18:22:00
+// 版本日期: 2026-12-28 18:31:22
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -35,6 +35,11 @@
 // 胶囊可拖动，位置按比例持久化，且非全屏（竖屏）/全屏（横屏）各记一份、
 // 各自固定：旋转进出全屏时切到该模式上次的位置，互不串扰（0.7.7.12 Zhu
 // 反馈）；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
+// 胶囊挂宿主 window 顶层（同倍速浮钮）：竖屏时宿主 view 在上下滑分页
+// scrollView 与互动层之下，挂宿主 view 里拖动手势会被分页滚动/互动层
+// 抢走（0.7.7.13 Zhu 反馈非全屏不能拖动）；挂 window 后坐标即 window
+// 坐标。只在挂载时置顶、不每秒 bringToFront，后呈现的评论等 sheet
+// 仍能盖住胶囊。胶囊只显示 HH:MM:SS，不写「已播」（同次反馈）。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
 
 #import <UIKit/UIKit.h>
@@ -280,6 +285,16 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 #pragma mark - 时长胶囊与状态
 
+// 胶囊本体只有 28pt 高，触摸区外扩 10pt 好拖（视觉不变）。
+@interface DKLILiveCapsuleView : UIView
+@end
+@implementation DKLILiveCapsuleView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return nil;
+    return CGRectContainsPoint(CGRectInset(self.bounds, -10, -10), point) ? self : nil;
+}
+@end
+
 @interface DKLILiveInfoState : NSObject
 @property(nonatomic, weak) UIViewController *host;
 @property(nonatomic, strong) UIView *capsule;
@@ -350,7 +365,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 - (void)ensureCapsule {
     if (self.capsule) return;
-    UIView *capsule = [UIView new];
+    UIView *capsule = [DKLILiveCapsuleView new];
     capsule.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.55];
     capsule.layer.cornerCurve = kCACornerCurveContinuous;
     capsule.layer.masksToBounds = YES;
@@ -366,6 +381,8 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
         initWithTarget:self action:@selector(dkliDrag:)];
     pan.maximumNumberOfTouches = 1;
+    pan.cancelsTouchesInView = YES;
+    pan.delaysTouchesBegan = NO;
     [capsule addGestureRecognizer:pan];
 
     self.capsule = capsule;
@@ -382,13 +399,14 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 // 没拖过用该模式默认位（顶部居中；竖屏避开主播信息区下移，全屏贴顶）。
 - (void)layoutCapsule {
     UIView *root = self.host.viewIfLoaded;
-    if (!root || !self.capsule || self.dragging) return;
-    CGSize text = [self.label sizeThatFits:CGSizeMake(root.bounds.size.width - 40, 20)];
+    UIView *container = self.capsule.superview ?: root.window ?: root;
+    if (!root || !container || !self.capsule || self.dragging) return;
+    CGSize text = [self.label sizeThatFits:CGSizeMake(container.bounds.size.width - 40, 20)];
     CGSize size = CGSizeMake(ceil(text.width) + 24, 28);
     self.label.frame = CGRectMake(12, 0, size.width - 24, size.height);
     self.capsule.layer.cornerRadius = size.height / 2;
 
-    CGRect bounds = root.bounds;
+    CGRect bounds = container.bounds;
     CGFloat maxX = MAX(6, bounds.size.width - size.width - 6);
     CGFloat maxY = MAX(6, bounds.size.height - size.height - 6);
     BOOL full = [self isFullscreen];
@@ -401,7 +419,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
         y = 6 + MIN(1, MAX(0, py.doubleValue)) * (maxY - 6);
     } else {
         x = (bounds.size.width - size.width) / 2;
-        y = root.safeAreaInsets.top + (full ? 12 : 56);
+        y = container.safeAreaInsets.top + (full ? 12 : 56);
     }
     x = MIN(maxX, MAX(6, x));
     y = MIN(maxY, MAX(6, y));
@@ -409,7 +427,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 }
 
 - (void)dkliDrag:(UIPanGestureRecognizer *)pan {
-    UIView *root = self.host.viewIfLoaded;
+    UIView *root = self.capsule.superview ?: self.host.viewIfLoaded;
     if (!root || !self.capsule) return;
     if (pan.state == UIGestureRecognizerStateBegan) self.dragging = YES;
     CGPoint move = [pan translationInView:root];
@@ -518,22 +536,22 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     NSString *text;
     if (self.startTime > 0) {
         long long elapsed = MAX(0, (long long)(now - self.startTime));
-        text = [NSString stringWithFormat:@"已播 %02lld:%02lld:%02lld",
+        text = [NSString stringWithFormat:@"%02lld:%02lld:%02lld",
                 elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60];
     } else {
-        text = @"已播 --:--:--";
+        text = @"--:--:--";
     }
 
     [self ensureCapsule];
     UIView *root = self.host.viewIfLoaded;
-    if (self.capsule.superview != root) [root addSubview:self.capsule];
+    UIView *container = root.window ?: root;
+    if (self.capsule.superview != container) [container addSubview:self.capsule];
     if (![self.label.text isEqual:text]) {
         self.label.text = text;
         self.capsule.accessibilityLabel = text;
     }
     self.capsule.hidden = NO;
     [self layoutCapsule];
-    if (!self.dragging) [root bringSubviewToFront:self.capsule];
 }
 
 @end
