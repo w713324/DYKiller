@@ -9,8 +9,10 @@ static BOOL DKIconNameInFamily(NSString *name, NSString *family) {
 
 DKInteractionIconSlot DKInteractionIconSlotForName(NSString *name) {
     if (![name isKindOfClass:NSString.class]) return DKInteractionIconUnknown;
+    // 收藏两态按 DYYY 的旧名取族：icon_home_unfavorite / icon_home_favorite，
+    // 前缀匹配同时覆盖 _v2、_active、_imactive、_legou 等后缀变体。
     NSArray *families = @[ @"icon_home_like_before", @"icon_home_like_after", @"icon_home_comment",
-        @"icon_home_unfavorite_v2", @"icon_home_favorite_v2", @"iconHomeShareRight" ];
+        @"icon_home_unfavorite", @"icon_home_favorite", @"iconHomeShareRight" ];
     for (NSInteger slot = 0; slot < (NSInteger)families.count; slot++) {
         if (DKIconNameInFamily(name, families[slot])) return (DKInteractionIconSlot)slot;
     }
@@ -25,8 +27,12 @@ DKInteractionIconSlot DKInteractionIconSlotForName(NSString *name) {
     for (NSString *family in masks) {
         if (DKIconNameInFamily(name, family)) return (DKInteractionIconSlot)masks[family].integerValue;
     }
-    if (DKIconNameInFamily(name, @"icon_home_favorite_active")) return DKInteractionIconFavoriteAfter;
     if (DKIconNameInFamily(name, @"icon_home_share_v2")) return DKInteractionIconShare;
+    // 41.7 新样式的驼峰 v2 命名（iconHomeLikeBefore_v2 等一整套），旧族一个都匹配不上。
+    if (DKIconNameInFamily(name, @"iconHomeLikeBefore")) return DKInteractionIconLikeBefore;
+    if (DKIconNameInFamily(name, @"iconHomeComment")) return DKInteractionIconComment;
+    if (DKIconNameInFamily(name, @"iconHomeCollect")) return DKInteractionIconFavoriteBefore;
+    if (DKIconNameInFamily(name, @"iconHomeShare")) return DKInteractionIconShare;
     return DKInteractionIconUnknown;
 }
 
