@@ -18,6 +18,7 @@ static NSString *const DKCEKeyChatRecall            = @"DYKillerChatRecall";
 static NSString *const DKCEKeyProfileVisitNoReport  = @"DYKillerProfileVisitNoReport";
 static NSString *const DKCEKeyChatOnlineStatus      = @"DYKillerChatOnlineStatus";
 static NSString *const DKCEKeyChatTypingStatus      = @"DYKillerChatTypingStatus";
+static NSString *const DKCEKeyChatTimeLabel         = @"DYKillerChatTimeLabel";
 // 已有「移除在线状态显示」键（DKKeys.h 的 DKKeyChatRemoveOnline 同值）：
 // 在线常显与它同时开时以移除为准，见 DKChatOnlineStatus.m。
 static NSString *const DKCEKeyChatRemoveOnline      = @"DYKillerChatRemoveOnline";
