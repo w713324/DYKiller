@@ -459,7 +459,13 @@ static NSString *const DKKeyProfileEditMode          = @"DYKillerProfileEditMode
 static NSString *const DKKeyProfileGuideBannerMode   = @"DYKillerProfileGuideBannerMode";
 // 移除观看历史、全部功能等入口所在的整行，不占位。
 static NSString *const DKKeyProfileRemoveServiceArea = @"DYKillerProfileRemoveServiceArea";
-// 分页开关：开启即移除对应分页。
+// 分页开关：开启即移除对应分页。分页走动态目录自动收录（DKProfileTabCatalog），
+// 旧五项沿用下面的键，新分页类型用目录前缀键。
+static NSString *const DKKeyProfileTabsPage       = @"DYKillerProfileTabsPage";
+static NSString *const DKKeyProfileTabRenamePage  = @"DYKillerProfileTabRenamePage";
+static NSString *const DKKeyProfileTabCatalog     = @"DYKillerProfileTabCatalog";
+static NSString *const DKKeyProfileTabModePrefix  = @"DYKillerProfileRemoveTabType.";
+static NSString *const DKKeyProfileTabNamePrefix  = @"DYKillerProfileTabName.";
 static NSString *const DKKeyProfileRemovePostTab      = @"DYKillerProfileRemovePostTab";
 static NSString *const DKKeyProfileRemoveDailyTab     = @"DYKillerProfileRemoveDailyTab";
 static NSString *const DKKeyProfileRemoveFavoriteTab  = @"DYKillerProfileRemoveFavoriteTab";
