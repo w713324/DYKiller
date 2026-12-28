@@ -45,13 +45,12 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <string.h>
+#import "DKKeys.h"
 #import "DKUtils.h"
 
 static NSString *const DKLIKeyViewerCount = @"DYKillerLiveViewerCount";
 static NSString *const DKLIKeyDuration = @"DYKillerLiveDuration";
-// 胶囊位置：中心点占 window 宽/高的比例「x,y」，全屏（横屏）与非全屏各一份。
-static NSString *const DKLIKeyPosPortrait = @"DYKillerLiveDurationPosPortrait";
-static NSString *const DKLIKeyPosLandscape = @"DYKillerLiveDurationPosLandscape";
+// 胶囊位置键见 DKKeys.h 的 DKKeyLiveDurationPosPortrait/Landscape（内部状态，不进备份）。
 
 #pragma mark - 安全读取小工具
 
@@ -403,7 +402,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 - (void)savePosition {
     UIWindow *window = self.capsule.window;
     if (!window || window.bounds.size.width <= 0 || window.bounds.size.height <= 0) return;
-    NSString *key = [self isLandscape:window] ? DKLIKeyPosLandscape : DKLIKeyPosPortrait;
+    NSString *key = [self isLandscape:window] ? DKKeyLiveDurationPosLandscape : DKKeyLiveDurationPosPortrait;
     NSString *value = [NSString stringWithFormat:@"%.4f,%.4f",
                        self.capsule.center.x / window.bounds.size.width,
                        self.capsule.center.y / window.bounds.size.height];
@@ -462,7 +461,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     CGPoint center;
     if (needPlace) {
         NSString *stored = [NSUserDefaults.standardUserDefaults
-            stringForKey:landscape ? DKLIKeyPosLandscape : DKLIKeyPosPortrait];
+            stringForKey:landscape ? DKKeyLiveDurationPosLandscape : DKKeyLiveDurationPosPortrait];
         NSArray<NSString *> *parts = [stored componentsSeparatedByString:@","];
         if (parts.count == 2 && parts[0].doubleValue > 0 && parts[1].doubleValue > 0) {
             center = CGPointMake(window.bounds.size.width *
