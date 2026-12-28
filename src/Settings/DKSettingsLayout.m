@@ -397,6 +397,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             ]),
         ]),
         DKSection(@"播放", @[
+            DKRow(DKKeySkipAdChapters, @"ic_circlearrowpathplay_outlined_20"),
             DKRow(DKKeyAutoPlay, @"ic_circlearrowpathplay_outlined_20"),
             DKRow(DKKeyAutoPlayLiveIdle, @"ic_livephoto_outlined_20"),
             DKRow(DKKeySpeedForce, @"ic_speed_outlined_20"),
