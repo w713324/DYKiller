@@ -1,10 +1,11 @@
 // DKLuckyBag.m — 福袋助手（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 19:45:00
+// 版本日期: 2026-12-28 20:21:22
 // 接口（类名/字段/官方打开方式）借鉴社区同类开源插件（MIT），本文件代码为独立重写。
 // 策略：开关 DYKillerLiveLuckyBag 默认关；免费福袋自动参与——无条件、
-// 关注主播（type=2）、评论口令（type=3，自动发送口令）、已是粉丝团成员
-// （type=1 且面板为直接参与）都参与；花钱的一律不参与：送礼、付费、
-// 加入粉丝团（含 1 钻入团）、等级门槛、未知条件全部跳过。
+// 关注主播（type=2）、评论口令（type=3，自动发送口令）都参与；粉丝团
+// 条件（type=1）当前接口无明确「已是成员」证明，一律跳过（无证明参与
+// 可能被扣钻入团，花钱福袋绝不参与）；送礼、付费、加入粉丝团（含 1 钻
+// 入团）、等级门槛、未知条件全部跳过。
 // 执行借官方福袋面板完成：先用原生接口同步完整条件复核，再打开面板找唯一参与按钮点击；
 // 面板文案再兜底否决付费信号（加入粉丝团/支付/送礼/需钻等）。
 #import "DKLiveAssistCore.h"
@@ -89,7 +90,7 @@ static UIViewController *ZLBTopVC(void) {
     return vc;
 }
 
-#pragma mark - 福袋条件判定（只放行无条件）
+#pragma mark - 福袋条件判定（无条件/关注/口令放行，粉丝团无成员证明跳过）
 
 static NSString *ZLBLotteryID(id lottery) {
     return ZLBID(ZLBGet(lottery, @"lotteryIdStr")) ?: ZLBID(ZLBGet(lottery, @"lotteryId"));
@@ -120,8 +121,8 @@ static BOOL ZLBTextPaid(NSString *text) {
                                   @"订阅", @"开通", @"升级", @"续灯", @"分享", @"钻", @"抖币"]);
 }
 
-// 单条条件是否免费可自动完成：0/6 无条件伴随、2 关注主播、3 评论口令、
-// 1 粉丝团（仅已是成员时面板才是直接参与；需加入时面板文案否决兜底）。
+// 单条条件是否免费可自动完成：0/6 无条件伴随、2 关注主播、3 评论口令。
+// 1 粉丝团无明确已是成员证明一律不放行（见下方 type==1 分支）。
 static BOOL ZLBConditionFree(id condition) {
     id rawType = ZLBGet(condition, @"type");
     if (![rawType isKindOfClass:NSNumber.class]) return NO;
@@ -149,8 +150,11 @@ static BOOL ZLBConditionFree(id condition) {
         NSString *phrase = ZLBStr(ZLBGet(condition, @"content"));
         return phrase.length > 0 && phrase.length <= 500;
     }
-    if (type == 1) return ([text containsString:@"粉丝团"] || [text containsString:@"灯牌"]) &&
-                          !ZLBTextPaid(text);
+    // type=1 粉丝团：条件里没有可信的「已是成员/已满足」证明字段，仅凭
+    // 文案含粉丝团/灯牌就点参与，非成员时官方可能直接扣钻入团。无明确
+    // 证明一律跳过（铁律：花钱福袋绝不参与）；面板文案否决只是兜底，
+    // 不能替代成员证明。将来若接口出现明确成员状态字段再单独放行。
+    if (type == 1) return NO;
     return NO; // 8 一钻入团及其它未知条件全部跳过
 }
 
@@ -241,7 +245,7 @@ static BOOL ZLBVisible(UIView *view, UIView *root) {
     return YES;
 }
 
-// 面板文案否决：付费/关注/粉丝团/口令等条件信号。
+// 面板文案否决：付费/加入粉丝团等花钱信号（关注/口令是免费条件，不否决）。
 // 注意奖品文案可能含「钻石」总量，只否决「需…钻/支付/送礼」类参与成本信号。
 static BOOL ZLBTextVeto(NSString *text) {
     if (!text.length) return NO;
@@ -425,11 +429,13 @@ static NSMutableOrderedSet<NSString *> *ZLBHandled;   // 已尝试/已跳过的 
 static NSMutableDictionary<NSString *, NSNumber *> *ZLBDetailAttempts;
 static BOOL ZLBBusy;
 static NSTimeInterval ZLBLastDrive;
+static BOOL ZLBDriveTrailing; // 节流/busy 时已排了一次 trailing drive（合并防丢工作）
 
 static void ZLBDrive(void);
+static void ZLBInstall(void);
 static void ZLBScheduleDrive(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ ZLBDrive(); });
+                   dispatch_get_main_queue(), ^{ ZLBInstall(); ZLBDrive(); });
 }
 static void ZLBMarkHandled(NSString *lotteryID) {
     if (!ZLBHandled) ZLBHandled = [NSMutableOrderedSet orderedSet];
@@ -524,7 +530,10 @@ static void ZLBSendPhrase(NSString *phrase, NSString *roomID, void (^done)(BOOL 
                    dispatch_get_main_queue(), ^{ finish(NO); });
 }
 
-// 打开官方面板后轮询扫描，唯一参与按钮且无付费否决文案才点击
+// 打开官方面板后轮询扫描，唯一参与按钮且无付费否决文案才点击。
+// 只认打开后新形成的 presented VC 为自己打开的面板（记录身份）：只扫描
+// 它的子树，点击/dismiss/恢复 alpha 前都核对身份；官方面板若不形成新
+// presented VC 就放弃点击，绝不退化扫描整房、绝不 dismiss 任意顶层 VC。
 static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
     ZLBBusy = YES;
     UIViewController *before = ZLBTopVC();
@@ -539,21 +548,36 @@ static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
 
     __block NSUInteger polls = 0;
     __block BOOL finished = NO;
+    __block __weak UIViewController *panelVC = nil; // 自己打开的面板身份（弱引用，面板没了即 nil）
+    __block __weak UIView *panelRoot = nil;
+    __block CGFloat panelAlpha = 1;
+    __block BOOL panelAlphaSet = NO;
     __block void (^poll)(void);
     void (^finish)(NSString *) = ^(NSString *why) {
         if (finished) return;
         finished = YES;
-        poll = nil; // 断开 poll 自引用（此前 poll 从未赋值，轮询永不执行）
+        poll = nil; // 断开 poll 自引用
         NSLog(@"[DYKiller LiveAssist] 福袋 %@ %@", lotteryID, why);
+        UIViewController *panel = panelVC;
+        UIView *root = panelRoot;
+        CGFloat alpha = panelAlpha;
+        BOOL alphaSet = panelAlphaSet;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            UIViewController *top = ZLBTopVC();
-            if (top && top != before && top.presentingViewController)
-                [top dismissViewControllerAnimated:NO completion:nil];
-            else if (top && top != before) top.viewIfLoaded.alpha = 1;
+            // 只动自己打开的面板：先恢复 alpha；未被别的 VC 盖住才 dismiss 它本身，
+            // 顶层是结果页/用户页面时绝不误关。
+            if (panel && root && panel.viewIfLoaded == root && alphaSet) root.alpha = alpha;
+            if (panel && panel.presentingViewController && ZLBTopVC() == panel)
+                [panel dismissViewControllerAnimated:NO completion:nil];
             ZLBBusy = NO;
+            ZLBScheduleDrive(); // busy 期间积压的场次 trailing 处理，不丢工作
         });
     };
+    // 总超时看门狗：Web JS 回调永不回来/面板卡死也不能永久 busy。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!finished) finish(@"面板总超时，放弃");
+    });
     poll = ^{
         if (finished) return;
         if (!DKPrefBool(@"DYKillerLiveLuckyBag") ||
@@ -566,21 +590,51 @@ static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
             finish(@"已切换场次，放弃"); return;
         }
         if (ZLBAlreadyParticipated()) { finish(@"已参与"); return; }
-        UIViewController *top = ZLBTopVC();
-        UIView *root = (top && top != before) ? top.viewIfLoaded : before.viewIfLoaded;
-        if (root && top != before) root.alpha = 0.02;
-        if (root) {
+        // 认领面板：打开后新出现、且确为 presented 的顶层 VC 才算自己打开的
+        if (!panelVC) {
+            UIViewController *top = ZLBTopVC();
+            if (top && top != before && top.presentingViewController) {
+                panelVC = top;
+                panelRoot = top.viewIfLoaded;
+                if (panelRoot) {
+                    panelAlpha = panelRoot.alpha;
+                    panelRoot.alpha = 0.02; // 压低自己打开的面板，不打扰当前画面
+                    panelAlphaSet = YES;
+                }
+            }
+        }
+        if (panelVC && !panelRoot) { // 面板 view 晚加载时补认领根视图与 alpha
+            panelRoot = panelVC.viewIfLoaded;
+            if (panelRoot && !panelAlphaSet) {
+                panelAlpha = panelRoot.alpha;
+                panelRoot.alpha = 0.02;
+                panelAlphaSet = YES;
+            }
+        }
+        UIViewController *panel = panelVC;
+        UIView *root = panelRoot;
+        if (panel && panel.presentedViewController) {
+            finish(@"面板被其他页面盖住，放弃"); return;
+        }
+        BOOL ready = panel && root && panel.viewIfLoaded == root && root.window &&
+                     ZLBTopVC() == panel;
+        if (ready) {
             BOOL veto = NO, submitted = NO;
             NSArray<ZLBTarget *> *targets = ZLBScanPanel(root, &veto, &submitted);
             if (submitted) { finish(@"面板显示已参与"); return; }
             if (veto) { finish(@"面板含付费文案，跳过（花钱不参与）"); return; }
             if (targets.count == 1) {
+                // 点击前再核对面板身份仍是自己打开的那个
+                if (panelVC != panel || ZLBTopVC() != panel || !root.window) {
+                    finish(@"面板身份已变化，放弃"); return;
+                }
                 finish(ZLBActivate(targets.firstObject) ? @"已点击参与福袋" : @"点击投递失败");
                 return;
             }
             if (targets.count > 1) { finish(@"参与目标不唯一，跳过"); return; }
             if (polls >= 10) {
                 ZLBWebJoin(root, ^(NSString *state) {
+                    if (finished) return;
                     polls++;
                     if ([state isEqualToString:@"clicked"]) finish(@"已点击参与福袋(Web)");
                     else if ([state isEqualToString:@"veto"]) finish(@"Web 面板含付费/条件，跳过");
@@ -592,7 +646,11 @@ static void ZLBOpenPanelAndJoin(NSString *lotteryID, NSString *roomID) {
                 return;
             }
         }
-        if (++polls > 14) { finish(@"面板超时未就绪，跳过"); return; }
+        if (++polls > 14) {
+            finish(panel ? @"面板超时未就绪，跳过"
+                         : @"官方面板未形成新 presented VC，放弃（不扫整房）");
+            return;
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), poll);
     };
@@ -650,10 +708,16 @@ static void ZLBVerifyThenJoin(id lottery, NSString *lotteryID, NSString *roomID,
             id info = ZLBGet(data, @"lotteryInfo");
             NSString *infoID = ZLBLotteryID(info);
             NSString *infoRoom = ZLBRoomID(info);
+            // 身份必须齐全且与当前场次/房间一致：id 或 room 缺失视为不匹配，
+            // 绝不把别场/别房的完整条件当成本场的放行依据。
             BOOL matched = !error && info &&
-                (!infoID.length || [infoID isEqualToString:lotteryID]) &&
-                (!infoRoom.length || [infoRoom isEqualToString:roomID]);
-            if (!matched) { ZLBScheduleDrive(); return; } // 同步失败稍后重试（有次数上限）
+                [infoID isEqualToString:lotteryID] &&
+                [infoRoom isEqualToString:roomID];
+            if (!matched) {
+                NSLog(@"[DYKiller LiveAssist] 福袋 %@ 完整条件身份缺失/不一致（infoId=%@ infoRoom=%@），不采信",
+                      lotteryID, infoID ?: @"(缺失)", infoRoom ?: @"(缺失)");
+                ZLBScheduleDrive(); return; // 同步失败稍后重试（有次数上限）
+            }
             if (!ZLBLotteryEligible(info)) {
                 ZLBMarkHandled(lotteryID);
                 NSLog(@"[DYKiller LiveAssist] 福袋 %@ 完整条件含付费/附加条件，跳过", lotteryID);
@@ -688,10 +752,22 @@ static void ZLBDrive(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ ZLBDrive(); }); return;
     }
-    if (ZLBBusy || !DKPrefBool(@"DYKillerLiveLuckyBag")) return;
+    if (!DKPrefBool(@"DYKillerLiveLuckyBag")) return;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    if (now - ZLBLastDrive < 1.0) return;
+    if (ZLBBusy || now - ZLBLastDrive < 1.0) {
+        // 节流/busy 不丢工作：合并排一次 trailing drive，忙完/间隔到再处理。
+        if (!ZLBDriveTrailing) {
+            ZLBDriveTrailing = YES;
+            NSTimeInterval delay = ZLBBusy ? 1.0 : MAX(0.05, 1.0 - (now - ZLBLastDrive));
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                ZLBDriveTrailing = NO;
+                ZLBDrive();
+            });
+        }
+        return;
+    }
     ZLBLastDrive = now;
     id lottery = ZLBGet(ZLBStore, @"currentLottery");
     NSString *lotteryID = ZLBLotteryID(lottery);
@@ -702,7 +778,8 @@ static void ZLBDrive(void) {
         [(NSString *)extra containsString:@"ecommerce_coupon"]) return;
     if (!ZLBLotteryEligible(lottery)) {
         // 摘要条件可能未同步全：走原生接口同步完整条件再判（有次数上限），
-        // 完整条件仍含口令/关注/粉丝团/付费则在回调里跳过。
+        // 完整条件含粉丝团（无成员证明）/付费/未知条件则在回调里跳过；
+        // 无条件/关注/口令在回调里照常放行。
         NSString *roomID = ZLBRoomID(lottery) ?: ZLBRoomID(ZLBStore) ?:
                            ZLBRoomID(ZLBGet(ZLBFragment, @"room")) ?: ZLBRoomID(ZLBFragment);
         if (!roomID.length) return;
@@ -767,30 +844,24 @@ static void ZLBHookDidClose(id self, SEL cmd, id room, long long type) {
 }
 
 static void ZLBInstall(void) {
-    if (!ZLBOrigSetStore)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"setStore:"),
-                (IMP)ZLBHookSetStore, &ZLBOrigSetStore);
-    if (!ZLBOrigMount)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"componentMount"),
-                (IMP)ZLBHookMount, &ZLBOrigMount);
-    if (!ZLBOrigStart)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"receivedLotteryStart"),
-                (IMP)ZLBHookStart, &ZLBOrigStart);
-    if (!ZLBOrigParticipateChange)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"userParticipateStateChange"),
-                (IMP)ZLBHookParticipateChange, &ZLBOrigParticipateChange);
-    if (!ZLBOrigEnd)
-        DKLAHook(@"IESLiveLotteryFragment", NSSelectorFromString(@"receivedLotteryEndForResult:"),
-                (IMP)ZLBHookEnd, &ZLBOrigEnd);
-    if (!ZLBOrigSetCurrent)
-        DKLAHook(@"IESLiveLotteryStore", NSSelectorFromString(@"setCurrentLottery:"),
-                (IMP)ZLBHookSetCurrent, &ZLBOrigSetCurrent);
-    if (!ZLBOrigViewDidAppear)
-        DKLAHook(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
-                (IMP)ZLBHookViewDidAppear, &ZLBOrigViewDidAppear);
-    if (!ZLBOrigDidClose)
-        DKLAHook(@"IESLiveAudienceViewController", NSSelectorFromString(@"didCloseRoom:closeType:"),
-                (IMP)ZLBHookDidClose, &ZLBOrigDidClose);
+    // 带签名校验安装（编码按各 hook 函数现有假设写：对象参 @、BOOL 参 B、
+    // long long 参 q）；类未加载静默等重试，签名不符记日志跳过、不回落类方法。
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"setStore:"),
+                         (IMP)ZLBHookSetStore, &ZLBOrigSetStore, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"componentMount"),
+                         (IMP)ZLBHookMount, &ZLBOrigMount, "v@:");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"receivedLotteryStart"),
+                         (IMP)ZLBHookStart, &ZLBOrigStart, "v@:");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"userParticipateStateChange"),
+                         (IMP)ZLBHookParticipateChange, &ZLBOrigParticipateChange, "v@:");
+    DKLAHookCheckedNamed(@"IESLiveLotteryFragment", NSSelectorFromString(@"receivedLotteryEndForResult:"),
+                         (IMP)ZLBHookEnd, &ZLBOrigEnd, "v@:q");
+    DKLAHookCheckedNamed(@"IESLiveLotteryStore", NSSelectorFromString(@"setCurrentLottery:"),
+                         (IMP)ZLBHookSetCurrent, &ZLBOrigSetCurrent, "v@:@");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", @selector(viewDidAppear:),
+                         (IMP)ZLBHookViewDidAppear, &ZLBOrigViewDidAppear, "v@:B");
+    DKLAHookCheckedNamed(@"IESLiveAudienceViewController", NSSelectorFromString(@"didCloseRoom:closeType:"),
+                         (IMP)ZLBHookDidClose, &ZLBOrigDidClose, "v@:@q");
 }
 
 __attribute__((constructor)) static void DKLuckyBagInit(void) {
@@ -798,4 +869,12 @@ __attribute__((constructor)) static void DKLuckyBagInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                        (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ ZLBInstall(); });
+    // 类懒加载时靠新 bundle 加载/App 回前台幂等补装（不止 constructor 后 5 秒）；
+    // 回前台顺带 drive 一次，补上后台期间积压的场次。
+    DKLARetryInstallOnLoad(^{ ZLBInstall(); });
+    [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        ZLBScheduleDrive();
+    }];
 }
