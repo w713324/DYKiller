@@ -53,16 +53,9 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
 }
 
 BOOL DKGlassOSAvailable(void) {
-    static BOOL available;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        if (@available(iOS 26.0, *)) {
-            available = YES;
-        } else {
-            available = NO;
-        }
-    });
-    return available;
+    // 无液态玻璃版：玻璃实现已全部移除，恒不可用，引用方走原生路径，
+    // 守卫表内的旧键值由下方构造器清除。
+    return NO;
 }
 
 BOOL DKGlassIsGatedKey(NSString *key) {
