@@ -115,21 +115,12 @@ static UIUserInterfaceStyle DKSettingsAppearanceStyle(UIViewController *presente
 - (void)observeScene:(UIWindowScene *)scene {
     self.scene = scene;
     if (!scene) return;
-    if (@available(iOS 17.0, *)) {
-        __weak typeof(self) weakSelf = self;
-        self.traitRegistration = [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                                                     withHandler:^(__unused UIWindowScene *changedScene,
-                                                                   __unused UITraitCollection *previousCollection) {
-            [weakSelf updateAppearance];
-        }];
-    }
+    // 本地 SDK 无 iOS 17 trait 注册 API：打开时取值，深浅色切换不实时刷新。
 }
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    if (@available(iOS 17.0, *)) {
-        if (self.traitRegistration && self.scene) [self.scene unregisterForTraitChanges:self.traitRegistration];
-    }
+
 }
 
 @end
