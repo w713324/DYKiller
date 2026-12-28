@@ -13,7 +13,7 @@ static NSString *DKBottomBarEntryDetail(void) {
 static NSString *DKBottomBarRowInfo(NSString *tabID, NSString *title) {
     if ([tabID isEqualToString:@"homepage_publish"]) {
         return @"开启后从首页底栏移除「拍摄」按钮，勾选后立即生效；移除后无法从底栏进入拍摄页，"
-               @"悬浮玻璃底栏的「更换拍摄图标」随之停用，恢复拍摄按钮后照原样生效。";
+               @"「更换拍摄图标」随之停用，恢复拍摄按钮后照原样生效。";
     }
     if ([tabID isEqualToString:@"homepage_mall"]) {
         return @"开启后从首页底栏移除「商城」，勾选后立即生效。仅部分账号的底栏有「商城」，没有时开启无影响。";
@@ -66,7 +66,6 @@ static NSString *DKBottomBarNames(NSArray<NSString *> *tabIDs) {
             });
         DKSettingsOnChange(item, ^{ DKTabBarRemovalRefresh(); });
         return DKSettingsWithInfo(item,
-            @"逐项选择要从首页底栏移除的项目，勾选后立即生效；「首页」不可移除。"
-            @"开启悬浮玻璃底栏时，剩余项目保持原有大小并整体居中。");
+            @"逐项选择要从首页底栏移除的项目，勾选后立即生效；「首页」不可移除。");
     });
 }
