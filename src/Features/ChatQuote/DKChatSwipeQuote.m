@@ -583,12 +583,42 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
 @property (nonatomic) BOOL nativeConflict;
 @property (nonatomic) BOOL crossedThreshold;
 @property (nonatomic, weak) UITableView *lockedTableView;
-@property (nonatomic) BOOL tableWasScrollEnabled;
 @property (nonatomic, weak) UIViewController *controller; // willDisplay 记录的 list VC
 @property (nonatomic) BOOL horizontalLocked;              // Changed 里确认横向左划后才跟手/触发
 - (void)handlePan:(UIPanGestureRecognizer *)pan;
 - (void)resetVisualsAnimated:(BOOL)animated;
 @end
+
+// 表格滚动锁按表引用计数（计数与锁定前的 scrollEnabled 存在表自身的
+// 关联对象上）：双 cell 同时左划时，第二个 cell 记到的「锁定前」是已被
+// 第一个关掉的 NO，各自恢复会把表永久锁死。计数归零才恢复首锁前的值。
+static char kDKQOScrollLockCountKey;
+static char kDKQOScrollLockWasEnabledKey;
+
+static void DKQOLockTableScroll(UITableView *table) {
+    NSInteger count = [objc_getAssociatedObject(table, &kDKQOScrollLockCountKey) integerValue];
+    if (count == 0) {
+        objc_setAssociatedObject(table, &kDKQOScrollLockWasEnabledKey,
+                                 @(table.scrollEnabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(table, &kDKQOScrollLockCountKey,
+                             @(count + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    table.scrollEnabled = NO;
+}
+
+static void DKQOUnlockTableScroll(UITableView *table) {
+    if (!table) return;
+    NSInteger count = [objc_getAssociatedObject(table, &kDKQOScrollLockCountKey) integerValue];
+    if (count > 1) {
+        objc_setAssociatedObject(table, &kDKQOScrollLockCountKey,
+                                 @(count - 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    NSNumber *wasEnabled = objc_getAssociatedObject(table, &kDKQOScrollLockWasEnabledKey);
+    objc_setAssociatedObject(table, &kDKQOScrollLockCountKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(table, &kDKQOScrollLockWasEnabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (wasEnabled) table.scrollEnabled = wasEnabled.boolValue;
+}
 
 @implementation DKQOSwipeState
 
@@ -636,7 +666,7 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
 
 - (void)unlockTableScroll {
     if (self.lockedTableView) {
-        self.lockedTableView.scrollEnabled = self.tableWasScrollEnabled;
+        DKQOUnlockTableScroll(self.lockedTableView);
         self.lockedTableView = nil;
     }
 }
@@ -853,12 +883,16 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
                     }
                     self.horizontalLocked = YES;
                     [self cancelPendingTapGestures];
-                    // 横向已锁定：临时关表格滚动，防纵向漂移。
+                    // 横向已锁定：临时关表格滚动，防纵向漂移（表级引用计数，
+                    // 双 cell 同锁一张表时最后一个松手才恢复）。
                     for (UIView *view = cell.superview; view; view = view.superview) {
                         if ([view isKindOfClass:UITableView.class]) {
-                            self.lockedTableView = (UITableView *)view;
-                            self.tableWasScrollEnabled = self.lockedTableView.scrollEnabled;
-                            self.lockedTableView.scrollEnabled = NO;
+                            UITableView *table = (UITableView *)view;
+                            if (self.lockedTableView != table) {
+                                [self unlockTableScroll]; // 旧锁未解先解，防计数泄漏
+                                self.lockedTableView = table;
+                                DKQOLockTableScroll(table);
+                            }
                             break;
                         }
                     }
@@ -923,6 +957,23 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel, id controller) {
                  (tx <= -32 && vx < -500));
             id message = self.gestureMessage;
             id viewModel = self.gestureViewModel;
+            if (shouldTrigger && message) {
+                // 核对 cell 当前消息与手势开始时一致：手势中 cell 被复用/
+                // 重绑到另一条消息时取消引用，防引错消息。只在能确证不同
+                // （当前消息存在、非同一对象、两边 ID 都读得到且不同）时
+                // 取消；读不到或 ID 缺失不误杀（包装对象重建 ID 仍相同）。
+                id current = DKQOMessageForCell(cell, self.controller, NULL);
+                if (current && current != message) {
+                    NSString *startID = DKQOMessageIDString(message);
+                    NSString *currentID = DKQOMessageIDString(current);
+                    if (startID.length && currentID.length &&
+                        ![startID isEqualToString:currentID]) {
+                        DKQOlog(@"pan Ended 取消引用: cell 当前消息已变更 startID=%@ currentID=%@",
+                                startID, currentID);
+                        shouldTrigger = NO;
+                    }
+                }
+            }
             DKQOlog(@"pan Ended: tx=%.0f vx=%.0f appliedOffset=%.0f nativeConflict=%d shouldTrigger=%d message=%@",
                     tx, vx, applied, self.nativeConflict, shouldTrigger,
                     NSStringFromClass([message class]));
