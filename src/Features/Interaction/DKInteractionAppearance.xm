@@ -26,7 +26,11 @@ static id DKInteractionValue(id object, NSString *key) {
 
 static NSInteger DKInteractionStoredInteger(NSString *key, NSInteger defaultValue) {
     id raw = [NSUserDefaults.standardUserDefaults objectForKey:key];
-    return raw ? [raw integerValue] : defaultValue;
+    // 存值类型不可信（备份恢复/旧版本可能写进数组、字典等）：只有数字/字符串才取整数值。
+    if ([raw isKindOfClass:NSNumber.class] || [raw isKindOfClass:NSString.class]) {
+        return [raw integerValue];
+    }
+    return defaultValue;
 }
 
 static CGFloat DKInteractionAlpha(NSString *key) {
@@ -43,9 +47,13 @@ static void DKInteractionMigrateLegacyDisplay(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     id legacy = [defaults objectForKey:DKKeyInteractionDisplay];
     if (!legacy) return;
-    for (NSString *key in @[ DKKeyInteractionLikeDisplay, DKKeyInteractionCommentDisplay,
-                             DKKeyInteractionFavoriteDisplay, DKKeyInteractionShareDisplay ]) {
-        if (![defaults objectForKey:key]) [defaults setInteger:[legacy integerValue] forKey:key];
+    // 旧存值类型不可信：只有 NSNumber/NSString 才 integerValue 迁移，
+    // 数组/字典等异类存值直接丢弃（仍清旧键，避免每次刷新重试）。
+    if ([legacy isKindOfClass:NSNumber.class] || [legacy isKindOfClass:NSString.class]) {
+        for (NSString *key in @[ DKKeyInteractionLikeDisplay, DKKeyInteractionCommentDisplay,
+                                 DKKeyInteractionFavoriteDisplay, DKKeyInteractionShareDisplay ]) {
+            if (![defaults objectForKey:key]) [defaults setInteger:[legacy integerValue] forKey:key];
+        }
     }
     [defaults removeObjectForKey:DKKeyInteractionDisplay];
 }
