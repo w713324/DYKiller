@@ -1,48 +1,71 @@
 // DKChatSwipeQuote.m — 私信消息左划引用回复（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 16:21:14
+// 版本日期: 2026-12-28 17:04:50
 //
 // 开关：DYKillerChatSwipeQuote（DKPrefBool 读取，默认关；设置项由集成方注册）。
-// 关时 pan 手势 shouldBegin 直接返回 NO，消息列表原样；hook 本身只做
-// 挂手势 / 记录原生左划时刻，不改任何原生行为。
+// 关时 pan 手势 shouldBegin / shouldReceiveTouch 直接返回 NO，消息列表
+// 原样；hook 本身只做挂手势 / 记录原生左划时刻，不改任何原生行为。
 //
-// 原生引用能力（audit-41.7/classes.json 核实，2026-12-28）：
-//   长按菜单引用项：AWEIMMenuQuoteReplyComponent
-//     -canShowItemWithMessage:context: / -didClickItemWithMessage:context:
-//     （context 类型转储不可见，伪造上下文风险高，不走这条）
-//   输入区引用入口：IESIMInputViewController
-//     -quoteReplyMessage:keyboardShow:shoudAt:
-//     -configQuoteReplyWithMessage:keyboardShow:
-//     -quoteReplyMessage:keyboardShow:scene:
-//     -isShowQuoteReply / -quoteReplyMessageID（触发后验证是否生效）
-//   底部引用预览：AWEIMBottomQuoteReplyComponent -setupQuoteReplyWithMessage:
-//     （只管预览 UI 的可能性大，发送状态在输入控制器，不单独调）
-//   可引用判定：AWEIMMessage -canBeQuotedReply / -isSystemAutoMsg /
-//     -recalled / -isUserCellType；cell 侧
-//     AWEIMMessageBaseTableViewCell -shouldShowQuoteReplyMenuItem
-//   原生左划：AWEIMMessageViewModel（及 AWEIMGiphyMessageViewModel 覆盖）
-//     -leftSwipeReplyBegin / -leftSwipeReplyEnd / -leftSwipeReplyViewState
-//     说明原生已有左划回复的生命周期（驱动手势不在 ObjC 转储里，疑似
-//     Swift/组件层或实验分组）。本功能自加 pan，与原生并存靠两点防重复：
-//     ① hook leftSwipeReplyBegin 记录时刻，1.2 秒内我们的触发直接跳过
-//        （原生已在处理同一条）；② 手势开始时 containerView 已被原生
-//        偏移（transform.tx 明显非零且非我们所为）则放弃本次手势。
-//   消息 cell：AWEIMMessageBaseTableViewCell（无子类，组件化渲染）
-//     -performCellWithViewModel: / -configWithMessage: / -message /
-//     -viewModel / -containerView / -isMultiselect 均在。
-//   输入控制器定位：AWEIMMessageBaseViewController /
-//     AWEIMMessageListViewController 的 -getInputViewController、
-//     AWEIMMessageBaseViewController -inputVC 均在；另沿响应链兜底。
+// 0.7.7.5 真机没用排查（2026-12-28，AwemeCore 二进制 ObjC 元数据 +
+// 反汇编 + selref 交叉引用核实，classes.json 无类型编码这一条是坑源）：
+//   ① scene 入口签名写错：-quoteReplyMessage:keyboardShow:scene: 真实
+//      编码 v36@0:8@16B24@28，scene 是 NSString*（长按菜单传
+//      @"im_notice" / @"feed_card_msg"），旧代码按整数 q 核对，
+//      DKQOMethodMatches 恒不符，这一级从来没被调用过。已改 v@:@B@
+//      并传 @"im_notice"（与 AWEIMMenuQuoteReplyComponent
+//      didClickItemWithMessage:context: 的原生传参一致；它实际调的是
+//      服务组件的 -quoteReplyMessage:keyboardShow:shouldAt:scene:，
+//      v40@0:8@16B24B28@32，本文件也把它列为第一级、签名核对后才调）。
+//   ② serverMessageID 真实编码 q16@0:8（int64），旧代码按对象 @@:
+//      读恒失败（靠 messageID 兜底才没全灭）。已加 int64 读取。
+//   ③ 输入控制器不止 IESIMInputViewController：它只是转发壳（引用
+//      入口经 context resolveService: 转给
+//      IESIMInputCustomQuoteComponent），真身还有
+//      AWEIMDNewInputViewController（父类 UIViewController、非 IESIM
+//      子类，引用入口签名与 IESIM 相同）。旧校验靠 config 选择子
+//      兜底能过，但四个排除标志（isCompanyChat 等）任一为真就整页
+//      失效且无日志。已放宽：认两类类名 / 引用入口签名，排除标志
+//      只记日志不拦截，子控制器递归找，cell.delegate 也作定位路径。
+//   ④ 手势竞争：旧代码 shouldRecognizeSimultaneously 恒 NO，cell 上
+//      的 pan 与表格 UIScrollView 的 pan 谁先 Began 谁赢、另一个
+//      直接 Failed，左划很容易被纵向滚动手势吞掉（不跟手）。已改
+//      与 pan / 长按同时识别，shouldBegin 方向锁定后在 Began 时
+//      临时关表格滚动、结束恢复。shouldReceiveTouch 旧版见 cell 内
+//      任意 UIScrollView / UITextView 就拒收，也已放宽（只拒
+//      滑杆/开关/文本框）。
+//   ⑤ 防御误杀：isUserCellType / isSystemAutoMsg / recalled 预筛、
+//      原生 leftSwipeReplyBegin 1.2 秒防重复、containerView 已偏移
+//      就放弃触发——任一误判都让整次左划无声失效。原生
+//      leftSwipeReplyBegin 在 AWEIMMessageViewModel 里是空实现
+//      （8 字节），驱动方不在 AwemeCore ObjC 里。已全部改为只记
+//      日志不拦截；可引用只认 canBeQuotedReply 明确为 NO 时才不
+//      开始手势，读不到就放行、由原生入口自己判定。
+//   ⑥ 挂载时机：performCellWithViewModel: 本体只是
+//      p_trackUnusedMethodWithSourceScene:@"old_cell_base_..." 埋点
+//      桩（真渲染走组件化 renderWithHolder:），但
+//      AWEIMMessageListViewController willDisplayCell 里确实调用它、
+//      cellForRow 里确实调用 configWithMessage:，两处 hook 都能挂上
+//      手势；怕 hook 装上时 cell 已在屏上，另补 initWithStyle: 与
+//      layoutSubviews 两处幂等挂载，constructor 后再延时补装几次
+//      （NSBundleDidLoad 对 dyld 加载的 framework 不发通知）。
+//   其余签名逐一核实无误：perform/config v@:@、canBeQuotedReply /
+//   isSystemAutoMsg / isUserCellType / recalled / isMultiselect /
+//   shouldShowQuoteReplyMenuItem / isShowQuoteReply / 四个排除标志
+//   均为 B@:，message / viewModel / containerView / getInputViewController
+//   / inputVC / quoteReplyMessageID 均为 @@:，shoudAt 版 v@:@BB、
+//   config 版 v@:@B、leftSwipeReplyBegin/End v@:。
 //
-// 触发链（逐级验证、生效即停）：shoudAt 版（带群聊 @）→ config 版 →
-// scene:0 版。每级调用前核对方法签名编码，调用后以 isShowQuoteReply /
-// quoteReplyMessageID 是否变化判断是否真生效，没生效才试下一级，
-// 避免重复设置引用。classes.json 无类型编码，签名不符就不调、只记日志。
+// 触发链（逐级验证、生效即停）：shouldAt:scene: 版（原生菜单同款，
+// 输入控制器上多半没有、签名核对自动跳过）→ shoudAt 版 → scene 版
+// → config 版。每级调用前核对签名，调用后以 isShowQuoteReply /
+// quoteReplyMessageID 判断是否生效，没生效才试下一级；每级结果都
+// 记日志（输入控制器类名、before/after ID），真机可直接看哪一级断。
 //
-// 手势：pan 挂在 cell 上，shouldBegin 做方向锁定（左向且横向占优）
-// 与可引用/多选/编辑态/输入控制器存在性检查；与表格纵向滚动靠方向
-// 锁定分工，不要求滚动手势失败、不延迟点击。左划时 containerView
-// 跟手偏移（阈值 56pt，超出橡皮筋），右侧露出引用徽标，过阈值震动
-// 一次；松手过阈值（或快速左甩）触发原生引用，容器弹簧回弹。
+// 手势：pan 挂在 cell 上，shouldBegin 做方向锁定（左向且横向占优，
+// 阈值已放宽）与多选/编辑态检查；左划时 containerView 跟手偏移
+// （阈值 48pt，超出橡皮筋），右侧露出引用徽标，过阈值震动一次；
+// 松手过阈值（或快速左甩）触发原生引用，容器弹簧回弹。关键节点
+// 有节流诊断日志（挂载 / shouldBegin 拒绝原因 / Began / Ended /
+// 触发各级），开关关时不打。
 // 纯本地：不联网、不上报、不采集 UDID。无液态玻璃 / iOS 26 API。
 
 #import <UIKit/UIKit.h>
@@ -53,9 +76,8 @@
 
 static NSString *const DKQOKeyChatSwipeQuote = @"DYKillerChatSwipeQuote";
 
-static const CGFloat DKQOTriggerOffset = 56.0;   // 过此左划距离松手触发
+static const CGFloat DKQOTriggerOffset = 48.0;   // 过此左划距离松手触发
 static const CGFloat DKQOMaxOffset = 84.0;       // 跟手偏移上限（橡皮筋后）
-static const NSTimeInterval DKQONativeDedupeWindow = 1.2;
 
 #pragma mark - 日志
 
@@ -69,6 +91,25 @@ static void DKQOlog(NSString *format, ...) {
 }
 
 static BOOL DKQOEnabled(void) { return DKPrefBool(DKQOKeyChatSwipeQuote); }
+
+// 节流诊断日志：同一 key 2 秒内只打一条，防 shouldBegin / 挂载刷屏。
+static void DKQOlogThrottled(NSString *key, NSString *format, ...) NS_FORMAT_FUNCTION(2, 3);
+static void DKQOlogThrottled(NSString *key, NSString *format, ...) {
+    static NSMutableDictionary<NSString *, NSDate *> *lastByKey;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lastByKey = [NSMutableDictionary dictionary]; });
+    NSDate *now = [NSDate date];
+    @synchronized (lastByKey) {
+        NSDate *last = lastByKey[key];
+        if (last && [now timeIntervalSinceDate:last] < 2.0) return;
+        lastByKey[key] = now;
+    }
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    NSLog(@"[DYKiller ChatQuote] %@", message);
+}
 
 #pragma mark - 签名核对与防御式 swizzle（自带实现，DKQO 前缀）
 
@@ -171,6 +212,18 @@ static BOOL DKQOBoolGetter(id object, NSString *name, BOOL *out) {
     }
 }
 
+// int64 getter（serverMessageID 真实编码 q16@0:8，不是对象）。
+static BOOL DKQOInt64Getter(id object, NSString *name, long long *out) {
+    SEL selector = NSSelectorFromString(name);
+    if (!DKQOSelectorMatches(object, selector, "q@:")) return NO;
+    @try {
+        if (out) *out = ((long long (*)(id, SEL))objc_msgSend)(object, selector);
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 static BOOL DKQOIsKind(id object, NSString *className) {
     Class cls = NSClassFromString(className);
     return cls && [object isKindOfClass:cls];
@@ -196,61 +249,79 @@ static id DKQOMessageForCell(id cell, id *outViewModel) {
     if (messageClass && ![message isKindOfClass:messageClass]) {
         id vmMessage = viewModel ? DKQOObjectGetter(viewModel, @"message") : nil;
         if (vmMessage && [vmMessage isKindOfClass:messageClass]) return vmMessage;
+        // 类对不上但带可引用判定：不误杀，交给后续签名核对与原生判定。
+        BOOL flag = NO;
+        if (DKQOBoolGetter(message, @"canBeQuotedReply", &flag)) return message;
+        DKQOlogThrottled(@"message-class", @"cell.message 不是 AWEIMMessage 且无 canBeQuotedReply: %@",
+                         NSStringFromClass([message class]));
         return nil;
     }
     return message;
 }
 
-// 只对可引用消息生效：原生 canBeQuotedReply 为主判定，系统消息/已撤回/
-// 非用户 cell 类型直接排除。cell 侧 shouldShowQuoteReplyMenuItem 仅作
-// 参考（其是否依赖长按菜单上下文转储不可见，若它在菜单外恒为 NO，
-// 以它为门会让功能整体失效；两者不一致时记日志供真机核对）。
+// 可引用判定只认 canBeQuotedReply 明确为 NO 时才拦（原生 config 入口
+// 内部也查它）。isSystemAutoMsg / recalled / isUserCellType / cell 侧
+// shouldShowQuoteReplyMenuItem（它还叠了 enableMessageQuoteReply 实验
+// 开关与 messageState==3）只记日志不拦截，免得任一语义理解偏差就整页
+// 左划无声失效；canBeQuotedReply 读不到也放行，触发后由原生判定。
 static BOOL DKQOIsQuotable(id cell, id message) {
-    if (!message) return NO;
-    BOOL flag = NO;
-    if (DKQOBoolGetter(message, @"isSystemAutoMsg", &flag) && flag) return NO;
-    if (DKQOBoolGetter(message, @"recalled", &flag) && flag) return NO;
-    if (DKQOBoolGetter(message, @"isUserCellType", &flag) && !flag) return NO;
-
+    if (!message) {
+        DKQOlogThrottled(@"no-message", @"可引用判定: cell 上取不到 message（cell=%@）",
+                         NSStringFromClass([cell class]));
+        return NO;
+    }
     BOOL canQuote = NO;
     BOOL hasCanQuote = DKQOBoolGetter(message, @"canBeQuotedReply", &canQuote);
-    BOOL cellGate = NO;
+    if (hasCanQuote && canQuote) return YES;
+
+    BOOL systemAuto = NO, recalled = NO, userCell = NO, cellGate = NO;
+    BOOL hasSystem = DKQOBoolGetter(message, @"isSystemAutoMsg", &systemAuto);
+    BOOL hasRecalled = DKQOBoolGetter(message, @"recalled", &recalled);
+    BOOL hasUserCell = DKQOBoolGetter(message, @"isUserCellType", &userCell);
     BOOL hasCellGate = DKQOBoolGetter(cell, @"shouldShowQuoteReplyMenuItem", &cellGate);
-    if (hasCanQuote && hasCellGate && canQuote != cellGate) {
-        static NSTimeInterval lastLogAt;
-        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        if (now - lastLogAt > 5) {
-            lastLogAt = now;
-            DKQOlog(@"可引用判定不一致: canBeQuotedReply=%d cell.shouldShowQuoteReplyMenuItem=%d（以 canBeQuotedReply 为准）",
-                    canQuote, cellGate);
-        }
-    }
-    if (hasCanQuote) return canQuote;
-    if (hasCellGate) return cellGate;
-    return NO; // 两个原生判定都读不到：宁可不触发，不猜
+    DKQOlogThrottled(@"quotable",
+        @"可引用判定: message=%@ canBeQuotedReply=%@ isSystemAutoMsg=%@ recalled=%@ isUserCellType=%@ cell.shouldShowQuoteReplyMenuItem=%@",
+        NSStringFromClass([message class]),
+        hasCanQuote ? @(canQuote) : @"(读不到)",
+        hasSystem ? @(systemAuto) : @"(读不到)",
+        hasRecalled ? @(recalled) : @"(读不到)",
+        hasUserCell ? @(userCell) : @"(读不到)",
+        hasCellGate ? @(cellGate) : @"(读不到)");
+    return !hasCanQuote; // 明确 NO 才拦；读不到放行
 }
 
 #pragma mark - 输入控制器定位
 
-// 普通聊天输入控制器校验：须是 IESIMInputViewController（或至少带原生
-// 引用入口），公司会话 / POI / 作品详情 / 图文详情内的输入页排除
-//（与现有聊天输入功能组同一口径，四个标志均已核实存在）。
+// 输入控制器校验：IESIMInputViewController（转发壳）与
+// AWEIMDNewInputViewController（真身，父类 UIViewController）都认，
+// 或至少带签名正确的原生引用入口。公司会话 / POI / 作品详情 / 图文
+// 详情四个标志只记日志不拦截——旧版任一为真就整页失效且无声，
+// 引用入口内部自有 isBlockState 等判定，不需要我们先杀。
 static id DKQOValidateInputVC(id candidate) {
     if (!candidate) return nil;
     if (!DKQOIsKind(candidate, @"IESIMInputViewController") &&
-        !DKQOSelectorMatches(candidate, NSSelectorFromString(@"configQuoteReplyWithMessage:keyboardShow:"), "v@:@B")) {
+        !DKQOIsKind(candidate, @"AWEIMDNewInputViewController") &&
+        !DKQOSelectorMatches(candidate, NSSelectorFromString(@"configQuoteReplyWithMessage:keyboardShow:"), "v@:@B") &&
+        !DKQOSelectorMatches(candidate, NSSelectorFromString(@"quoteReplyMessage:keyboardShow:shoudAt:"), "v@:@BB")) {
         return nil;
     }
-    BOOL flag = NO;
-    if (DKQOBoolGetter(candidate, @"isCompanyChat", &flag) && flag) return nil;
-    if (DKQOBoolGetter(candidate, @"isShowingInPOIIMConversationViewController", &flag) && flag) return nil;
-    if (DKQOBoolGetter(candidate, @"isShowingInFeedDetailViewController", &flag) && flag) return nil;
-    if (DKQOBoolGetter(candidate, @"isShowingInImageVideoDisplayViewController", &flag) && flag) return nil;
+    BOOL company = NO, poi = NO, feed = NO, imageVideo = NO;
+    BOOL hasCompany = DKQOBoolGetter(candidate, @"isCompanyChat", &company);
+    BOOL hasPOI = DKQOBoolGetter(candidate, @"isShowingInPOIIMConversationViewController", &poi);
+    BOOL hasFeed = DKQOBoolGetter(candidate, @"isShowingInFeedDetailViewController", &feed);
+    BOOL hasImageVideo = DKQOBoolGetter(candidate, @"isShowingInImageVideoDisplayViewController", &imageVideo);
+    if ((hasCompany && company) || (hasPOI && poi) || (hasFeed && feed) || (hasImageVideo && imageVideo)) {
+        DKQOlogThrottled(@"input-flags",
+            @"输入控制器 %@ 场景标志: isCompanyChat=%@ POI=%@ feedDetail=%@ imageVideo=%@（不拦截，交原生判定）",
+            NSStringFromClass([candidate class]),
+            hasCompany ? @(company) : @"(读不到)", hasPOI ? @(poi) : @"(读不到)",
+            hasFeed ? @(feed) : @"(读不到)", hasImageVideo ? @(imageVideo) : @"(读不到)");
+    }
     return candidate;
 }
 
-static id DKQOInputVCFromController(UIViewController *controller) {
-    if (!controller) return nil;
+static id DKQOInputVCFromController(UIViewController *controller, NSUInteger depth) {
+    if (!controller || depth > 6) return nil;
     id direct = DKQOValidateInputVC(controller);
     if (direct) return direct;
     id viaGetter = DKQOValidateInputVC(DKQOObjectGetter(controller, @"getInputViewController"));
@@ -258,24 +329,33 @@ static id DKQOInputVCFromController(UIViewController *controller) {
     id viaProperty = DKQOValidateInputVC(DKQOObjectGetter(controller, @"inputVC"));
     if (viaProperty) return viaProperty;
     for (UIViewController *child in controller.childViewControllers) {
-        id found = DKQOValidateInputVC(child);
+        id found = DKQOInputVCFromController(child, depth + 1);
         if (found) return found;
     }
     return nil;
 }
 
-// 沿响应链找聊天页输入控制器；找不到说明不在普通私信聊天页，不触发。
+// 沿响应链找聊天页输入控制器；cell.delegate（消息列表控制器）也作
+// 一条定位路径。找不到只记日志，触发时再找一次。
 static id DKQOFindInputVC(UIView *view) {
+    id delegate = DKQOObjectGetter(view, @"delegate");
+    if ([delegate isKindOfClass:UIViewController.class]) {
+        id found = DKQOInputVCFromController((UIViewController *)delegate, 0);
+        if (found) return found;
+    }
     for (UIResponder *node = view; node; node = node.nextResponder) {
         if (![node isKindOfClass:UIViewController.class]) continue;
-        id found = DKQOInputVCFromController((UIViewController *)node);
+        id found = DKQOInputVCFromController((UIViewController *)node, 0);
         if (found) return found;
         UIViewController *parent = ((UIViewController *)node).parentViewController;
         if (parent) {
-            found = DKQOInputVCFromController(parent);
+            found = DKQOInputVCFromController(parent, 0);
             if (found) return found;
         }
     }
+    DKQOlogThrottled(@"no-input-vc", @"未找到输入控制器（cell=%@ delegate=%@）",
+                     NSStringFromClass([view class]),
+                     delegate ? NSStringFromClass([delegate class]) : @"(无)");
     return nil;
 }
 
@@ -283,16 +363,22 @@ static id DKQOFindInputVC(UIView *view) {
 
 static char kDKQONativeSwipeKey;
 
-// 原生左划刚开始过（同一 VM）：原生在处理，跳过我们的触发防重复引用。
-static BOOL DKQONativeSwipeRecent(id viewModel) {
-    if (!viewModel) return NO;
+// 原生左划时刻只记日志不拦截：AWEIMMessageViewModel 的
+// leftSwipeReplyBegin 是空实现，驱动方不在 AwemeCore ObjC 里；
+// 旧版 1.2 秒防重复若被原生手势误触发会把我们的触发一起杀掉，
+// 而重复设置同一条引用本身无害。
+static void DKQOLogNativeSwipeRecent(id viewModel) {
+    if (!viewModel) return;
     NSDate *date = objc_getAssociatedObject(viewModel, &kDKQONativeSwipeKey);
-    return date && [[NSDate date] timeIntervalSinceDate:date] < DKQONativeDedupeWindow;
+    if (date && [[NSDate date] timeIntervalSinceDate:date] < 1.2) {
+        DKQOlog(@"原生 leftSwipeReplyBegin 刚被调用过（不拦截，继续触发）");
+    }
 }
 
 static BOOL DKQOQuoteIsShowing(id inputVC, NSString *beforeID, NSString *messageID) {
     BOOL showing = NO;
     BOOL hasShowing = DKQOBoolGetter(inputVC, @"isShowQuoteReply", &showing);
+    if (!hasShowing) hasShowing = DKQOBoolGetter(inputVC, @"isQuoteReplying", &showing);
     NSString *currentID = DKQOIdentifierString(DKQOObjectGetter(inputVC, @"quoteReplyMessageID"));
     if (currentID.length && messageID.length && [currentID isEqualToString:messageID]) return YES;
     if (hasShowing && showing) {
@@ -306,61 +392,102 @@ static BOOL DKQOQuoteIsShowing(id inputVC, NSString *beforeID, NSString *message
     return NO;
 }
 
+static NSString *DKQOMessageIDString(id message) {
+    NSString *messageID = DKQOIdentifierString(DKQOObjectGetter(message, @"messageID"));
+    if (messageID.length) return messageID;
+    long long serverID = 0;
+    if (DKQOInt64Getter(message, @"serverMessageID", &serverID) && serverID != 0) {
+        return [NSString stringWithFormat:@"%lld", serverID];
+    }
+    return nil;
+}
+
 static void DKQOTriggerQuote(id cell, id message, id viewModel) {
     if (!DKQOEnabled() || !message) return;
-    if (DKQONativeSwipeRecent(viewModel)) {
-        DKQOlog(@"原生左划已在处理同一条消息，跳过重复触发");
-        return;
-    }
+    DKQOLogNativeSwipeRecent(viewModel);
     id inputVC = DKQOFindInputVC(cell);
     if (!inputVC) {
-        DKQOlog(@"未找到普通聊天输入控制器，左划引用不触发");
+        DKQOlog(@"左划引用未触发：未找到输入控制器（cell=%@）", NSStringFromClass([cell class]));
         return;
     }
-    NSString *messageID = DKQOIdentifierString(DKQOObjectGetter(message, @"serverMessageID"))
-        ?: DKQOIdentifierString(DKQOObjectGetter(message, @"messageID"));
+    NSString *messageID = DKQOMessageIDString(message);
     NSString *beforeID = DKQOIdentifierString(DKQOObjectGetter(inputVC, @"quoteReplyMessageID"));
+    DKQOlog(@"左划引用触发开始: inputVC=%@ message=%@ messageID=%@ beforeQuoteID=%@",
+            NSStringFromClass([inputVC class]), NSStringFromClass([message class]),
+            messageID ?: @"(读不到)", beforeID ?: @"(无)");
 
-    // 一级：quoteReplyMessage:keyboardShow:shoudAt:（带群聊 @，最接近长按菜单引用）
+    // 一级：quoteReplyMessage:keyboardShow:shouldAt:scene:（长按菜单
+    // 原生同款，scene 是 NSString；该方法在引用服务组件上，输入
+    // 控制器上多半没有，签名核对不符自动跳过）。
+    SEL shouldAtScene = NSSelectorFromString(@"quoteReplyMessage:keyboardShow:shouldAt:scene:");
+    if (DKQOSelectorMatches(inputVC, shouldAtScene, "v@:@BB@")) {
+        @try {
+            ((void (*)(id, SEL, id, BOOL, BOOL, id))objc_msgSend)(
+                inputVC, shouldAtScene, message, YES, YES, @"im_notice");
+        } @catch (NSException *exception) {
+            DKQOlog(@"shouldAt:scene: 入口异常: %@", exception.reason);
+        }
+        if (DKQOQuoteIsShowing(inputVC, beforeID, messageID)) {
+            DKQOlog(@"左划引用已生效（shouldAt:scene: 入口）");
+            return;
+        }
+        DKQOlog(@"shouldAt:scene: 入口调用后引用未出现，试下一级");
+    }
+    // 二级：quoteReplyMessage:keyboardShow:shoudAt:（带群聊 @）
     SEL shoudAt = NSSelectorFromString(@"quoteReplyMessage:keyboardShow:shoudAt:");
     if (DKQOSelectorMatches(inputVC, shoudAt, "v@:@BB")) {
         @try {
             ((void (*)(id, SEL, id, BOOL, BOOL))objc_msgSend)(inputVC, shoudAt, message, YES, YES);
         } @catch (NSException *exception) {
-            DKQOlog(@"quoteReplyMessage:keyboardShow:shoudAt: 异常: %@", exception.reason);
+            DKQOlog(@"shoudAt: 入口异常: %@", exception.reason);
         }
         if (DKQOQuoteIsShowing(inputVC, beforeID, messageID)) {
-            DKQOlog(@"左划引用已触发（shoudAt 入口）");
+            DKQOlog(@"左划引用已生效（shoudAt: 入口）");
             return;
         }
+        DKQOlog(@"shoudAt: 入口调用后引用未出现，试下一级");
+    } else {
+        DKQOlog(@"shoudAt: 入口签名不符或不存在，跳过");
     }
-    // 二级：configQuoteReplyWithMessage:keyboardShow:
+    // 三级：quoteReplyMessage:keyboardShow:scene:（scene 是 NSString*，
+    // 真实编码 v36@0:8@16B24@28；旧版按整数 q 核对恒不符、从未调用）
+    SEL scene = NSSelectorFromString(@"quoteReplyMessage:keyboardShow:scene:");
+    if (DKQOSelectorMatches(inputVC, scene, "v@:@B@")) {
+        @try {
+            ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(inputVC, scene, message, YES, @"im_notice");
+        } @catch (NSException *exception) {
+            DKQOlog(@"scene: 入口异常: %@", exception.reason);
+        }
+        if (DKQOQuoteIsShowing(inputVC, beforeID, messageID)) {
+            DKQOlog(@"左划引用已生效（scene: 入口）");
+            return;
+        }
+        DKQOlog(@"scene: 入口调用后引用未出现，试下一级");
+    } else {
+        DKQOlog(@"scene: 入口签名不符或不存在，跳过");
+    }
+    // 四级：configQuoteReplyWithMessage:keyboardShow:
     SEL config = NSSelectorFromString(@"configQuoteReplyWithMessage:keyboardShow:");
     if (DKQOSelectorMatches(inputVC, config, "v@:@B")) {
         @try {
             ((void (*)(id, SEL, id, BOOL))objc_msgSend)(inputVC, config, message, YES);
         } @catch (NSException *exception) {
-            DKQOlog(@"configQuoteReplyWithMessage:keyboardShow: 异常: %@", exception.reason);
+            DKQOlog(@"config 入口异常: %@", exception.reason);
         }
         if (DKQOQuoteIsShowing(inputVC, beforeID, messageID)) {
-            DKQOlog(@"左划引用已触发（config 入口）");
+            DKQOlog(@"左划引用已生效（config 入口）");
             return;
         }
+    } else {
+        DKQOlog(@"config 入口签名不符或不存在，跳过");
     }
-    // 三级：quoteReplyMessage:keyboardShow:scene:（scene 枚举值转储不可见，传 0 兜底）
-    SEL scene = NSSelectorFromString(@"quoteReplyMessage:keyboardShow:scene:");
-    if (DKQOSelectorMatches(inputVC, scene, "v@:@Bq")) {
-        @try {
-            ((void (*)(id, SEL, id, BOOL, NSInteger))objc_msgSend)(inputVC, scene, message, YES, 0);
-        } @catch (NSException *exception) {
-            DKQOlog(@"quoteReplyMessage:keyboardShow:scene: 异常: %@", exception.reason);
-        }
-        if (DKQOQuoteIsShowing(inputVC, beforeID, messageID)) {
-            DKQOlog(@"左划引用已触发（scene 入口）");
-            return;
-        }
-    }
-    DKQOlog(@"左划引用未生效：三个原生入口均未让引用预览出现（messageID=%@）", messageID ?: @"?");
+    BOOL showing = NO;
+    BOOL hasShowing = DKQOBoolGetter(inputVC, @"isShowQuoteReply", &showing);
+    DKQOlog(@"左划引用未生效：各级入口均未让引用预览出现（inputVC=%@ isShowQuoteReply=%@ quoteReplyMessageID=%@ messageID=%@）",
+            NSStringFromClass([inputVC class]),
+            hasShowing ? @(showing) : @"(读不到)",
+            DKQOIdentifierString(DKQOObjectGetter(inputVC, @"quoteReplyMessageID")) ?: @"(无)",
+            messageID ?: @"(读不到)");
 }
 
 #pragma mark - 每 cell 的手势状态
@@ -376,6 +503,8 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
 @property (nonatomic) CGFloat appliedOffset;
 @property (nonatomic) BOOL nativeConflict;
 @property (nonatomic) BOOL crossedThreshold;
+@property (nonatomic, weak) UITableView *lockedTableView;
+@property (nonatomic) BOOL tableWasScrollEnabled;
 - (void)handlePan:(UIPanGestureRecognizer *)pan;
 - (void)resetVisualsAnimated:(BOOL)animated;
 @end
@@ -424,7 +553,15 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
     return badge;
 }
 
+- (void)unlockTableScroll {
+    if (self.lockedTableView) {
+        self.lockedTableView.scrollEnabled = self.tableWasScrollEnabled;
+        self.lockedTableView = nil;
+    }
+}
+
 - (void)resetVisualsAnimated:(BOOL)animated {
+    [self unlockTableScroll];
     UIView *movingView = self.movingView;
     UIView *badge = self.badge;
     CGAffineTransform original = self.originalTransform;
@@ -449,13 +586,14 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     if (!DKQOEnabled()) return NO;
-    // 滑杆/开关/文本编辑/嵌套横向滚动区上的触摸不接管（音频进度、图集等）。
+    // 只拒滑杆/开关/文本框（音频进度等自带横向拖动）。旧版见 cell 内
+    // 任意 UIScrollView / UITextView 就拒收：气泡文本与组件容器都
+    // 可能命中，等于整条消息左划无声失效，已放宽。
     for (UIView *view = touch.view; view && view != self.cell; view = view.superview) {
         if ([view isKindOfClass:UISlider.class] || [view isKindOfClass:UISwitch.class] ||
-            [view isKindOfClass:UITextView.class] || [view isKindOfClass:UITextField.class]) {
-            return NO;
-        }
-        if ([view isKindOfClass:UIScrollView.class] && ![view isKindOfClass:UITableView.class]) {
+            [view isKindOfClass:UITextField.class]) {
+            DKQOlogThrottled(@"receive-touch", @"shouldReceiveTouch 拒绝: touch.view=%@ 链上有 %@",
+                             NSStringFromClass([touch.view class]), NSStringFromClass([view class]));
             return NO;
         }
     }
@@ -463,35 +601,74 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (!DKQOEnabled() || !self.cell.window) return NO;
+    if (!DKQOEnabled()) return NO;
+    if (!self.cell.window) {
+        DKQOlogThrottled(@"should-begin", @"shouldBegin 拒绝: cell 不在 window 上");
+        return NO;
+    }
     BOOL multiselect = NO;
-    if (DKQOBoolGetter(self.cell, @"isMultiselect", &multiselect) && multiselect) return NO;
+    if (DKQOBoolGetter(self.cell, @"isMultiselect", &multiselect) && multiselect) {
+        DKQOlogThrottled(@"should-begin", @"shouldBegin 拒绝: 多选态");
+        return NO;
+    }
     for (UIView *view = self.cell.superview; view; view = view.superview) {
         if ([view isKindOfClass:UITableView.class]) {
-            if (((UITableView *)view).isEditing) return NO;
+            if (((UITableView *)view).isEditing) {
+                DKQOlogThrottled(@"should-begin", @"shouldBegin 拒绝: 表格编辑态");
+                return NO;
+            }
             break;
         }
     }
-    // 方向锁定：左向且横向占优才接管，纵向滚动不抢。
+    // 方向锁定：左向且横向占优才接管，纵向滚动不抢。阈值已放宽
+    //（旧版 velocity<-30 且 1.4 倍占优，慢速斜划很容易被拒且无声）。
     UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
     CGPoint velocity = [pan velocityInView:self.cell];
     CGPoint translation = [pan translationInView:self.cell];
-    BOOL velocityOK = velocity.x < -30 && fabs(velocity.x) > fabs(velocity.y) * 1.4;
-    BOOL translationOK = translation.x < -6 && fabs(translation.x) > fabs(translation.y) * 1.4;
-    if (!velocityOK && !translationOK) return NO;
+    BOOL velocityOK = velocity.x < -20 && fabs(velocity.x) > fabs(velocity.y) * 1.15;
+    BOOL translationOK = translation.x < -4 && fabs(translation.x) > fabs(translation.y) * 1.15;
+    if (!velocityOK && !translationOK) {
+        DKQOlogThrottled(@"should-begin",
+            @"shouldBegin 拒绝: 方向不符 velocity=(%.0f,%.0f) translation=(%.0f,%.0f)",
+            velocity.x, velocity.y, translation.x, translation.y);
+        return NO;
+    }
 
     id viewModel = nil;
     id message = DKQOMessageForCell(self.cell, &viewModel);
-    if (!DKQOIsQuotable(self.cell, message)) return NO;
-    if (!DKQOFindInputVC(self.cell)) return NO; // 不在普通私信聊天页
+    if (!DKQOIsQuotable(self.cell, message)) {
+        DKQOlogThrottled(@"should-begin", @"shouldBegin 拒绝: canBeQuotedReply 明确为 NO 或取不到 message");
+        return NO;
+    }
+    // 输入控制器找不到不拦手势：先让气泡跟手，松手触发时再找并记日志，
+    // 免得定位失败时连手势都像没装一样。
+    if (!DKQOFindInputVC(self.cell)) {
+        DKQOlogThrottled(@"should-begin", @"shouldBegin 放行但暂未找到输入控制器，触发时再找");
+    }
     self.gestureMessage = message;
     self.gestureViewModel = viewModel;
+    DKQOlogThrottled(@"should-begin-ok",
+        @"shouldBegin 放行: message=%@ velocity=(%.0f,%.0f) translation=(%.0f,%.0f)",
+        NSStringFromClass([message class]), velocity.x, velocity.y, translation.x, translation.y);
     return YES;
 }
 
-// 不与滚动/长按同时识别：方向锁定决定归谁，避免左划时列表还纵向漂移。
+// 与表格滚动 pan / 原生 pan / 长按同时识别：旧版恒 NO 时谁先 Began
+// 谁赢，左划常被 UIScrollView 的 pan 吞掉导致不跟手。方向由
+// shouldBegin 锁定，Began 后临时关表格滚动防纵向漂移。
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return [otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class] ||
+           [otherGestureRecognizer isKindOfClass:UILongPressGestureRecognizer.class];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     return NO;
 }
 
@@ -513,9 +690,23 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
             self.originalTransform = movingView.transform;
             self.appliedOffset = 0;
             self.crossedThreshold = NO;
-            // containerView 已被原生左划偏移：放弃本次，不与原生抢 transform。
+            // containerView 已被原生偏移：视觉上不抢 transform，但松手
+            // 仍按位移触发（旧版直接放弃，误判就整次无声失效）。
             self.nativeConflict = fabs(movingView.transform.tx) > 4;
             if (!self.nativeConflict) [self ensureBadgeBelow:movingView];
+            // 方向已锁定为横向：临时关表格滚动，防同时识别时纵向漂移。
+            for (UIView *view = cell.superview; view; view = view.superview) {
+                if ([view isKindOfClass:UITableView.class]) {
+                    self.lockedTableView = (UITableView *)view;
+                    self.tableWasScrollEnabled = self.lockedTableView.scrollEnabled;
+                    self.lockedTableView.scrollEnabled = NO;
+                    break;
+                }
+            }
+            DKQOlogThrottled(@"pan-began",
+                @"pan Began: message=%@ movingView=%@ transform.tx=%.1f nativeConflict=%d",
+                NSStringFromClass([self.gestureMessage class]),
+                NSStringFromClass([movingView class]), movingView.transform.tx, self.nativeConflict);
             break;
         }
         case UIGestureRecognizerStateChanged: {
@@ -556,10 +747,15 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
         case UIGestureRecognizerStateEnded: {
             CGFloat tx = [pan translationInView:cell].x;
             CGFloat vx = [pan velocityInView:cell].x;
-            BOOL shouldTrigger = !self.nativeConflict && DKQOEnabled() &&
-                (self.appliedOffset <= -DKQOTriggerOffset || (tx <= -36 && vx < -600));
+            CGFloat applied = self.appliedOffset;
+            BOOL shouldTrigger = DKQOEnabled() &&
+                (applied <= -DKQOTriggerOffset || tx <= -DKQOTriggerOffset ||
+                 (tx <= -32 && vx < -500));
             id message = self.gestureMessage;
             id viewModel = self.gestureViewModel;
+            DKQOlog(@"pan Ended: tx=%.0f vx=%.0f appliedOffset=%.0f nativeConflict=%d shouldTrigger=%d message=%@",
+                    tx, vx, applied, self.nativeConflict, shouldTrigger,
+                    NSStringFromClass([message class]));
             [self resetVisualsAnimated:YES];
             self.gestureMessage = nil;
             self.gestureViewModel = nil;
@@ -570,6 +766,8 @@ static void DKQOTriggerQuote(id cell, id message, id viewModel) {
         }
         case UIGestureRecognizerStateCancelled:
         case UIGestureRecognizerStateFailed: {
+            DKQOlogThrottled(@"pan-cancelled", @"pan Cancelled/Failed: state=%ld tx=%.0f",
+                             (long)pan.state, [pan translationInView:cell].x);
             [self resetVisualsAnimated:YES];
             self.gestureMessage = nil;
             self.gestureViewModel = nil;
@@ -596,33 +794,42 @@ static DKQOSwipeState *DKQOStateForCell(UITableViewCell *cell, BOOL create) {
     return state;
 }
 
-static void DKQOAttachToCell(id cellObject) {
+// isConfig=YES 时是 cell 绑定新消息（perform/config），清视觉残留；
+// init/layoutSubviews 只是补挂载，已挂过直接返回（layout 高频调用）。
+static void DKQOAttachToCell(id cellObject, BOOL isConfig) {
     if (![cellObject isKindOfClass:UITableViewCell.class]) return;
     UITableViewCell *cell = cellObject;
     DKQOSwipeState *state = DKQOStateForCell(cell, YES);
-    // cell 复用绑定新消息：清掉上条的视觉残留（只还原我们改过的 transform）。
-    if (state.pan.state != UIGestureRecognizerStateBegan &&
-        state.pan.state != UIGestureRecognizerStateChanged) {
-        [state resetVisualsAnimated:NO];
-        state.gestureMessage = nil;
-        state.gestureViewModel = nil;
+    if (state.pan) {
+        if (isConfig && state.pan.state != UIGestureRecognizerStateBegan &&
+            state.pan.state != UIGestureRecognizerStateChanged) {
+            [state resetVisualsAnimated:NO];
+            state.gestureMessage = nil;
+            state.gestureViewModel = nil;
+        }
+        return;
     }
-    if (state.pan) return;
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:state
                                                                           action:@selector(handlePan:)];
     pan.delegate = state;
     pan.maximumNumberOfTouches = 1;
-    pan.cancelsTouchesInView = YES;    // 左划成立后取消子视图触摸（防按钮/长按残留）
+    pan.cancelsTouchesInView = NO;     // 不取消子视图触摸，长按/点击靠移动自然失效
     pan.delaysTouchesBegan = NO;       // 不延迟点击/长按
     pan.delaysTouchesEnded = NO;
     [cell addGestureRecognizer:pan];
     state.pan = pan;
+    if (DKQOEnabled()) {
+        DKQOlogThrottled(@"attach", @"左划引用 pan 已挂到 cell（%@）",
+                         NSStringFromClass([cell class]));
+    }
 }
 
 #pragma mark - Hooks
 
 static void (*DKQOOrigPerformCell)(id, SEL, id);
 static void (*DKQOOrigConfigMessage)(id, SEL, id);
+static id (*DKQOOrigInitWithStyle)(id, SEL, NSInteger, id);
+static void (*DKQOOrigLayoutSubviews)(id, SEL);
 static void (*DKQOOrigLeftSwipeBegin)(id, SEL);
 static void (*DKQOOrigLeftSwipeEnd)(id, SEL);
 static void (*DKQOOrigGiphyLeftSwipeBegin)(id, SEL);
@@ -630,15 +837,28 @@ static void (*DKQOOrigGiphyLeftSwipeEnd)(id, SEL);
 
 static void DKQOPerformCellHook(id cell, SEL selector, id viewModel) {
     DKQOOrigPerformCell(cell, selector, viewModel);
-    DKQOAttachToCell(cell);
+    DKQOAttachToCell(cell, YES);
 }
 
 static void DKQOConfigMessageHook(id cell, SEL selector, id message) {
     DKQOOrigConfigMessage(cell, selector, message);
-    DKQOAttachToCell(cell);
+    DKQOAttachToCell(cell, YES);
 }
 
-// 只记录原生左划时刻供防重复，不改变原生行为。
+// 补挂载口：hook 装上时已在屏上的 cell 不会再走 perform/config，
+// init 与 layoutSubviews 能保证每个消息 cell 最终都挂上 pan。
+static id DKQOInitWithStyleHook(id cell, SEL selector, NSInteger style, id reuseIdentifier) {
+    id result = DKQOOrigInitWithStyle(cell, selector, style, reuseIdentifier);
+    DKQOAttachToCell(result ?: cell, NO);
+    return result;
+}
+
+static void DKQOLayoutSubviewsHook(id cell, SEL selector) {
+    DKQOOrigLayoutSubviews(cell, selector);
+    DKQOAttachToCell(cell, NO);
+}
+
+// 只记录原生左划时刻供诊断日志，不改变原生行为、不拦截触发。
 static void DKQOMarkNativeSwipe(id viewModel) {
     if (viewModel) {
         objc_setAssociatedObject(viewModel, &kDKQONativeSwipeKey, [NSDate date],
@@ -670,7 +890,12 @@ static void DKQOInstall(void) {
                    (IMP)DKQOPerformCellHook, (IMP *)&DKQOOrigPerformCell, "v@:@");
     ok &= DKQOHook(cellClass, NSSelectorFromString(@"configWithMessage:"),
                    (IMP)DKQOConfigMessageHook, (IMP *)&DKQOOrigConfigMessage, "v@:@");
-    // 原生左划记录是防重复的辅助口，装不上不算模块失败（仍有 transform 冲突检测）。
+    // 补挂载口装不上不算模块失败（perform/config 仍在）。
+    DKQOHook(cellClass, NSSelectorFromString(@"initWithStyle:reuseIdentifier:"),
+             (IMP)DKQOInitWithStyleHook, (IMP *)&DKQOOrigInitWithStyle, "@@:q@");
+    DKQOHook(cellClass, NSSelectorFromString(@"layoutSubviews"),
+             (IMP)DKQOLayoutSubviewsHook, (IMP *)&DKQOOrigLayoutSubviews, "v@:");
+    // 原生左划记录是诊断辅助口，装不上不算模块失败。
     Class viewModelClass = NSClassFromString(@"AWEIMMessageViewModel");
     DKQOHook(viewModelClass, NSSelectorFromString(@"leftSwipeReplyBegin"),
              (IMP)DKQOLeftSwipeBeginHook, (IMP *)&DKQOOrigLeftSwipeBegin, "v@:");
@@ -681,10 +906,13 @@ static void DKQOInstall(void) {
              (IMP)DKQOGiphyLeftSwipeBeginHook, (IMP *)&DKQOOrigGiphyLeftSwipeBegin, "v@:");
     DKQOHook(giphyClass, NSSelectorFromString(@"leftSwipeReplyEnd"),
              (IMP)DKQOGiphyLeftSwipeEndHook, (IMP *)&DKQOOrigGiphyLeftSwipeEnd, "v@:");
-    DKQOlog(@"左划引用 hook 安装%@", ok ? @"完成" : @"部分跳过（见上）");
+    DKQOlogThrottled(@"install", @"左划引用 hook 安装%@（开关=%d）",
+                     ok ? @"完成" : @"部分跳过（见上）", DKQOEnabled());
 }
 
-// 目标类可能在 constructor 时还没加载：新 bundle 加载或回前台时补装（幂等）。
+// 目标类可能在 constructor 时还没加载：延时补装几次 + 新 bundle 加载
+// / 回前台时补装（幂等）。NSBundleDidLoad 对 dyld 在启动时加载的
+// framework 不发通知，不能只靠它。
 static void DKQORetryInstallOnLoad(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -695,6 +923,11 @@ static void DKQORetryInstallOnLoad(void) {
                                                         object:nil queue:nil usingBlock:retry];
         [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidBecomeActiveNotification"
                                                         object:nil queue:nil usingBlock:retry];
+        for (NSNumber *delay in @[@0.5, @2.0, @5.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ DKQOInstall(); });
+        }
     });
 }
 
