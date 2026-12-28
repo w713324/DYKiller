@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 19:05:12
+// 版本日期: 2026-12-28 19:12:26
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -32,9 +32,11 @@
 // 接口事实借鉴 DYYY（MIT）直播真实人数、DY778（MIT）直播信息模块与 ZDY 直播
 // 数据模块摸到的字段/路径，本文件为独立精简重写，未移植其代码。
 //
-// 胶囊回归最初样子（0.7.8 Zhu 反馈放弃拖动）：固定在直播间顶部居中、
-// 显示「已播 HH:MM:SS」，不可拖动、不记位置、全屏/非全屏同一固定位；
-// 挂宿主 view，离开直播间（消失/切房/退后台/关房）即隐藏并停表。
+// 胶囊回归最初样子（0.7.8）：默认顶部居中、显示「已播 HH:MM:SS」，
+// 但可拖动（Zhu 要求）：照倍速浮钮的路子挂宿主 window + pan 手势，
+// 全屏（横屏）/非全屏（竖屏）各记一份位置（中心点占 window 的比例），
+// 松手落盘、进房/旋转时恢复；tick 只定尺寸与钳制，绝不重置位置
+// （此前拖不动的主因就是每秒 layout 把位置写回）。离开直播间即隐藏停表。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
 
 #import <UIKit/UIKit.h>
@@ -47,6 +49,9 @@
 
 static NSString *const DKLIKeyViewerCount = @"DYKillerLiveViewerCount";
 static NSString *const DKLIKeyDuration = @"DYKillerLiveDuration";
+// 胶囊位置：中心点占 window 宽/高的比例「x,y」，全屏（横屏）与非全屏各一份。
+static NSString *const DKLIKeyPosPortrait = @"DYKillerLiveDurationPosPortrait";
+static NSString *const DKLIKeyPosLandscape = @"DYKillerLiveDurationPosLandscape";
 
 #pragma mark - 安全读取小工具
 
@@ -275,12 +280,25 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 #pragma mark - 时长胶囊与状态
 
-@interface DKLILiveInfoState : NSObject
+// 胶囊本体：命中区外扩 12pt 好拖，视觉不变。
+@interface DKLICapsuleView : UIView
+@end
+@implementation DKLICapsuleView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, -12, -12), point);
+}
+@end
+
+@interface DKLILiveInfoState : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic, weak) UIViewController *host;
 @property(nonatomic, strong) UIView *capsule;
 @property(nonatomic, strong) UILabel *label;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) BOOL active;
+@property(nonatomic) BOOL dragging;
+@property(nonatomic) CGPoint panOrigin;
+@property(nonatomic) CGSize placedBounds;   // 上次摆放时的 window 尺寸，变了才恢复位置
+@property(nonatomic) BOOL placedLandscape;
 @property(nonatomic, copy) NSString *roomID;
 @property(nonatomic, weak) id model;
 // 网络兜底人数（trueValue 停滞时回填原生位）。
@@ -346,37 +364,127 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 - (void)ensureCapsule {
     if (self.capsule) return;
-    UIView *capsule = [UIView new];
-    capsule.userInteractionEnabled = NO;
+    UIView *capsule = [DKLICapsuleView new];
+    capsule.userInteractionEnabled = YES;
     capsule.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.55];
     capsule.layer.cornerCurve = kCACornerCurveContinuous;
     capsule.layer.masksToBounds = YES;
     capsule.isAccessibilityElement = YES;
 
     UILabel *label = [UILabel new];
+    label.userInteractionEnabled = NO;
     label.textColor = UIColor.whiteColor;
     label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
     label.textAlignment = NSTextAlignmentCenter;
     label.numberOfLines = 1;
     [capsule addSubview:label];
 
+    UIPanGestureRecognizer *pan =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panned:)];
+    pan.delegate = self;
+    pan.cancelsTouchesInView = YES;
+    pan.delaysTouchesBegan = NO;
+    [capsule addGestureRecognizer:pan];
+
     self.capsule = capsule;
     self.label = label;
-
 }
 
-// 按文案定尺寸；位置固定：宿主顶部居中（安全区下 56pt，避主播信息区），
-// 全屏/非全屏同一固定位，不可拖动、不记位置。
+// 与直播分页/互动层手势同时识别，拖胶囊不被它们抢走、也不挡它们。
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+- (BOOL)isLandscape:(UIWindow *)window {
+    return window.bounds.size.width > window.bounds.size.height;
+}
+
+- (void)savePosition {
+    UIWindow *window = self.capsule.window;
+    if (!window || window.bounds.size.width <= 0 || window.bounds.size.height <= 0) return;
+    NSString *key = [self isLandscape:window] ? DKLIKeyPosLandscape : DKLIKeyPosPortrait;
+    NSString *value = [NSString stringWithFormat:@"%.4f,%.4f",
+                       self.capsule.center.x / window.bounds.size.width,
+                       self.capsule.center.y / window.bounds.size.height];
+    [NSUserDefaults.standardUserDefaults setObject:value forKey:key];
+}
+
+- (void)panned:(UIPanGestureRecognizer *)gesture {
+    UIWindow *window = self.capsule.window;
+    if (!window) return;
+    switch (gesture.state) {
+        case UIGestureRecognizerStateBegan:
+            self.dragging = YES;
+            self.panOrigin = self.capsule.center;
+            [window bringSubviewToFront:self.capsule];
+            break;
+        case UIGestureRecognizerStateChanged: {
+            CGPoint offset = [gesture translationInView:window];
+            CGPoint center = CGPointMake(self.panOrigin.x + offset.x,
+                                         self.panOrigin.y + offset.y);
+            CGSize half = CGSizeMake(self.capsule.bounds.size.width / 2,
+                                     self.capsule.bounds.size.height / 2);
+            center.x = MIN(MAX(center.x, half.width),
+                           MAX(half.width, window.bounds.size.width - half.width));
+            center.y = MIN(MAX(center.y, half.height),
+                           MAX(half.height, window.bounds.size.height - half.height));
+            self.capsule.center = center;
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed:
+            self.dragging = NO;
+            [self savePosition];
+            break;
+        default:
+            break;
+    }
+}
+
+// 按文案定尺寸；位置只在首次摆放 / window 尺寸变化（旋转进出全屏）时
+// 按该模式记录的比例恢复（无记录则默认顶部居中、安全区下 56pt）。
+// 其余时候只钳制在 window 内，绝不重置——tick 每秒调用也不能把
+// 用户拖到的位置写回去。
 - (void)layoutCapsule {
-    UIView *root = self.host.viewIfLoaded;
-    if (!root || !self.capsule) return;
-    CGSize text = [self.label sizeThatFits:CGSizeMake(root.bounds.size.width - 40, 20)];
+    UIWindow *window = self.capsule.window;
+    if (!window || self.dragging) return;
+    CGSize text = [self.label sizeThatFits:CGSizeMake(window.bounds.size.width - 40, 20)];
     CGSize size = CGSizeMake(ceil(text.width) + 24, 28);
     self.label.frame = CGRectMake(12, 0, size.width - 24, size.height);
     self.capsule.layer.cornerRadius = size.height / 2;
-    CGFloat x = (root.bounds.size.width - size.width) / 2;
-    CGFloat y = root.safeAreaInsets.top + 56;
-    self.capsule.frame = CGRectMake(round(x), round(y), size.width, size.height);
+
+    BOOL landscape = [self isLandscape:window];
+    BOOL needPlace = !CGSizeEqualToSize(self.placedBounds, window.bounds.size) ||
+                     self.placedLandscape != landscape ||
+                     CGRectIsEmpty(self.capsule.frame);
+    CGPoint center;
+    if (needPlace) {
+        NSString *stored = [NSUserDefaults.standardUserDefaults
+            stringForKey:landscape ? DKLIKeyPosLandscape : DKLIKeyPosPortrait];
+        NSArray<NSString *> *parts = [stored componentsSeparatedByString:@","];
+        if (parts.count == 2 && parts[0].doubleValue > 0 && parts[1].doubleValue > 0) {
+            center = CGPointMake(window.bounds.size.width *
+                                     MIN(MAX(parts[0].doubleValue, 0.0), 1.0),
+                                 window.bounds.size.height *
+                                     MIN(MAX(parts[1].doubleValue, 0.0), 1.0));
+        } else {
+            center = CGPointMake(window.bounds.size.width / 2,
+                                 window.safeAreaInsets.top + 56 + size.height / 2);
+        }
+        self.placedBounds = window.bounds.size;
+        self.placedLandscape = landscape;
+    } else {
+        center = self.capsule.center;
+    }
+    CGSize half = CGSizeMake(size.width / 2, size.height / 2);
+    center.x = MIN(MAX(center.x, half.width),
+                   MAX(half.width, window.bounds.size.width - half.width));
+    center.y = MIN(MAX(center.y, half.height),
+                   MAX(half.height, window.bounds.size.height - half.height));
+    self.capsule.bounds = CGRectMake(0, 0, size.width, size.height);
+    self.capsule.center = CGPointMake(round(center.x), round(center.y));
 }
 
 - (void)maybeFetch {
@@ -468,15 +576,20 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     }
 
     [self ensureCapsule];
-    UIView *root = self.host.viewIfLoaded;
-    if (!root) { [self hideCapsule]; return; }
-    if (self.capsule.superview != root) [root addSubview:self.capsule];
+    // 照倍速浮钮挂宿主 window 顶层：竖屏直播的分页/互动层在宿主 view
+    // 之上，挂宿主 view 里拖动手势会被盖住抢走。
+    UIWindow *window = self.host.viewIfLoaded.window;
+    if (!window) { [self hideCapsule]; return; }
+    if (self.capsule.superview != window) {
+        [window addSubview:self.capsule];
+        self.placedBounds = CGSizeZero;   // 换 window 重新按记录摆放
+    }
     if (![self.label.text isEqual:text]) {
         self.label.text = text;
         self.capsule.accessibilityLabel = text;
     }
     self.capsule.hidden = NO;
-    [root bringSubviewToFront:self.capsule];
+    if (!self.dragging) [window bringSubviewToFront:self.capsule];
     [self layoutCapsule];
 }
 
