@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 18:31:22
+// 版本日期: 2026-12-28 18:57:20
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -35,11 +35,12 @@
 // 胶囊可拖动，位置按比例持久化，且非全屏（竖屏）/全屏（横屏）各记一份、
 // 各自固定：旋转进出全屏时切到该模式上次的位置，互不串扰（0.7.7.12 Zhu
 // 反馈）；离开直播间（消失/切房/退后台/关房）即隐藏并停表。
-// 胶囊挂宿主 window 顶层（同倍速浮钮）：竖屏时宿主 view 在上下滑分页
-// scrollView 与互动层之下，挂宿主 view 里拖动手势会被分页滚动/互动层
-// 抢走（0.7.7.13 Zhu 反馈非全屏不能拖动）；挂 window 后坐标即 window
-// 坐标。只在挂载时置顶、不每秒 bringToFront，后呈现的评论等 sheet
-// 仍能盖住胶囊。胶囊只显示 HH:MM:SS，不写「已播」（同次反馈）。
+// 胶囊挂独立穿透 window（0.7.7.14）：0.7.7.13 挂宿主 window 顶层后
+// 非全屏仍拖不动——竖屏直播互动层/分页手势在同 window 内后加的层会
+// 盖住胶囊或抢走拖动。独立 window（statusBar+1）只在胶囊区域接收
+// 触摸、其余穿透，且拖动走 touches 直接处理（不经手势识别、无祖先
+// 手势竞争）；有 sheet 呈现时 tick 隐藏胶囊，不盖评论等弹层。
+// 胶囊只显示 HH:MM:SS，不写「已播」。
 // 纯本地显示，无液态玻璃 / iOS 26 API。所有符号 DKLI 前缀防链接冲突。
 
 #import <UIKit/UIKit.h>
@@ -286,18 +287,53 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 #pragma mark - 时长胶囊与状态
 
 // 胶囊本体只有 28pt 高，触摸区外扩 10pt 好拖（视觉不变）。
+// 拖动走 touches 直接回调（window 坐标），不经手势识别：竖屏直播的
+// 分页/互动手势曾抢走 pan 导致拖不动（0.7.7.13 真机反馈）。
 @interface DKLILiveCapsuleView : UIView
+@property(nonatomic, copy) void (^touchBegan)(CGPoint point);
+@property(nonatomic, copy) void (^touchMoved)(CGPoint point);
+@property(nonatomic, copy) void (^touchEnded)(void);
 @end
 @implementation DKLILiveCapsuleView
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return nil;
     return CGRectContainsPoint(CGRectInset(self.bounds, -10, -10), point) ? self : nil;
 }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.touchBegan) self.touchBegan([touches.anyObject locationInView:nil]);
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.touchMoved) self.touchMoved([touches.anyObject locationInView:nil]);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.touchEnded) self.touchEnded();
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.touchEnded) self.touchEnded();
+}
+@end
+
+// 独立穿透 window：只在胶囊（外扩 10pt）区域接收触摸，其余全部穿透
+// 到抖音自己的 window；层级在状态栏之上、系统弹窗之下。
+@interface DKLIPassthroughWindow : UIWindow
+@property(nonatomic, weak) UIView *target;
+@end
+@implementation DKLIPassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *target = self.target;
+    if (!target || target.hidden || target.alpha <= 0.01 ||
+        !target.userInteractionEnabled) return nil;
+    return CGRectContainsPoint(CGRectInset(target.frame, -10, -10), point)
+               ? target : nil;
+}
 @end
 
 @interface DKLILiveInfoState : NSObject
 @property(nonatomic, weak) UIViewController *host;
 @property(nonatomic, strong) UIView *capsule;
+@property(nonatomic, strong) DKLIPassthroughWindow *overlayWindow;
+@property(nonatomic) CGPoint dragStartPoint;
+@property(nonatomic) CGPoint dragStartOrigin;
 @property(nonatomic, strong) UILabel *label;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) BOOL active;
@@ -322,7 +358,13 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 
 - (void)dealloc {
     [_timer invalidate];
+    _overlayWindow.hidden = YES;
     [_capsule removeFromSuperview];
+}
+
+- (void)hideCapsule {
+    self.capsule.hidden = YES;
+    self.overlayWindow.hidden = YES;
 }
 
 - (void)resetRoom {
@@ -347,7 +389,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 - (void)deactivate {
     self.active = NO;
     [self.timer invalidate]; self.timer = nil;
-    self.capsule.hidden = YES;
+    [self hideCapsule];
     self.dragging = NO;
 }
 
@@ -378,15 +420,65 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     label.numberOfLines = 1;
     [capsule addSubview:label];
 
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
-        initWithTarget:self action:@selector(dkliDrag:)];
-    pan.maximumNumberOfTouches = 1;
-    pan.cancelsTouchesInView = YES;
-    pan.delaysTouchesBegan = NO;
-    [capsule addGestureRecognizer:pan];
-
     self.capsule = capsule;
     self.label = label;
+
+    __weak typeof(self) weak = self;
+    ((DKLILiveCapsuleView *)capsule).touchBegan = ^(CGPoint point) {
+        DKLILiveInfoState *state = weak;
+        if (!state) return;
+        state.dragging = YES;
+        state.dragStartPoint = point;
+        state.dragStartOrigin = state.capsule.frame.origin;
+    };
+    ((DKLILiveCapsuleView *)capsule).touchMoved = ^(CGPoint point) {
+        DKLILiveInfoState *state = weak;
+        UIView *root = state.overlayWindow;
+        if (!state || !root || !state.dragging) return;
+        CGRect frame = state.capsule.frame;
+        frame.origin.x = MIN(MAX(6, state.dragStartOrigin.x +
+                                        point.x - state.dragStartPoint.x),
+                             MAX(6, root.bounds.size.width - frame.size.width - 6));
+        frame.origin.y = MIN(MAX(6, state.dragStartOrigin.y +
+                                        point.y - state.dragStartPoint.y),
+                             MAX(6, root.bounds.size.height - frame.size.height - 6));
+        state.capsule.frame = frame;
+    };
+    ((DKLILiveCapsuleView *)capsule).touchEnded = ^{
+        DKLILiveInfoState *state = weak;
+        if (!state || !state.dragging) return;
+        state.dragging = NO;
+        [state savePosition];
+    };
+}
+
+// 独立穿透 window（与宿主同 scene）；scene 变了就重建。
+- (DKLIPassthroughWindow *)ensureOverlayWindow {
+    UIWindowScene *scene = self.host.viewIfLoaded.window.windowScene;
+    if (!scene) return nil;
+    if (self.overlayWindow && self.overlayWindow.windowScene != scene) {
+        self.overlayWindow.hidden = YES;
+        self.overlayWindow = nil;
+    }
+    if (!self.overlayWindow) {
+        DKLIPassthroughWindow *window =
+            [[DKLIPassthroughWindow alloc] initWithWindowScene:scene];
+        window.frame = scene.coordinateSpace.bounds;
+        window.windowLevel = UIWindowLevelStatusBar + 1;
+        window.backgroundColor = UIColor.clearColor;
+        window.hidden = YES;
+        self.overlayWindow = window;
+    }
+    return self.overlayWindow;
+}
+
+// 有 sheet/弹层呈现时不显示胶囊（独立 window 层级高，会盖住弹层）。
+- (BOOL)hasPresentedOverlay {
+    for (UIViewController *vc = self.host; vc; vc = vc.parentViewController)
+        if (vc.presentedViewController) return YES;
+    if (self.host.navigationController.presentedViewController) return YES;
+    if (self.host.tabBarController.presentedViewController) return YES;
+    return NO;
 }
 
 // 全屏判定：直播间横屏即全屏（宿主宽>高）；竖屏为非全屏。
@@ -399,8 +491,11 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
 // 没拖过用该模式默认位（顶部居中；竖屏避开主播信息区下移，全屏贴顶）。
 - (void)layoutCapsule {
     UIView *root = self.host.viewIfLoaded;
-    UIView *container = self.capsule.superview ?: root.window ?: root;
+    UIView *container = self.overlayWindow ?: self.capsule.superview;
     if (!root || !container || !self.capsule || self.dragging) return;
+    if (self.overlayWindow.windowScene)
+        self.overlayWindow.frame =
+            self.overlayWindow.windowScene.coordinateSpace.bounds;
     CGSize text = [self.label sizeThatFits:CGSizeMake(container.bounds.size.width - 40, 20)];
     CGSize size = CGSizeMake(ceil(text.width) + 24, 28);
     self.label.frame = CGRectMake(12, 0, size.width - 24, size.height);
@@ -419,39 +514,26 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
         y = 6 + MIN(1, MAX(0, py.doubleValue)) * (maxY - 6);
     } else {
         x = (bounds.size.width - size.width) / 2;
-        y = container.safeAreaInsets.top + (full ? 12 : 56);
+        y = root.window.safeAreaInsets.top + (full ? 12 : 56);
     }
     x = MIN(maxX, MAX(6, x));
     y = MIN(maxY, MAX(6, y));
     self.capsule.frame = CGRectMake(round(x), round(y), size.width, size.height);
 }
 
-- (void)dkliDrag:(UIPanGestureRecognizer *)pan {
-    UIView *root = self.capsule.superview ?: self.host.viewIfLoaded;
+// 拖到哪只记当前模式（全屏/非全屏各一份），另一模式位置不受影响。
+- (void)savePosition {
+    UIView *root = self.overlayWindow;
     if (!root || !self.capsule) return;
-    if (pan.state == UIGestureRecognizerStateBegan) self.dragging = YES;
-    CGPoint move = [pan translationInView:root];
     CGRect frame = self.capsule.frame;
-    frame.origin.x = MIN(MAX(6, frame.origin.x + move.x),
-                         MAX(6, root.bounds.size.width - frame.size.width - 6));
-    frame.origin.y = MIN(MAX(6, frame.origin.y + move.y),
-                         MAX(6, root.bounds.size.height - frame.size.height - 6));
-    self.capsule.frame = frame;
-    [pan setTranslation:CGPointZero inView:root];
-    if (pan.state == UIGestureRecognizerStateEnded ||
-        pan.state == UIGestureRecognizerStateCancelled ||
-        pan.state == UIGestureRecognizerStateFailed) {
-        self.dragging = NO;
-        CGFloat spanX = MAX(1, root.bounds.size.width - frame.size.width - 12);
-        CGFloat spanY = MAX(1, root.bounds.size.height - frame.size.height - 12);
-        // 拖到哪只记当前模式（全屏/非全屏各一份），另一模式位置不受影响。
-        BOOL full = [self isFullscreen];
-        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        [defaults setDouble:MIN(1, MAX(0, (frame.origin.x - 6) / spanX))
-                     forKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
-        [defaults setDouble:MIN(1, MAX(0, (frame.origin.y - 6) / spanY))
-                     forKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
-    }
+    CGFloat spanX = MAX(1, root.bounds.size.width - frame.size.width - 12);
+    CGFloat spanY = MAX(1, root.bounds.size.height - frame.size.height - 12);
+    BOOL full = [self isFullscreen];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setDouble:MIN(1, MAX(0, (frame.origin.x - 6) / spanX))
+                 forKey:full ? DKLIKeyFullPosX : DKLIKeyPosX];
+    [defaults setDouble:MIN(1, MAX(0, (frame.origin.y - 6) / spanY))
+                 forKey:full ? DKLIKeyFullPosY : DKLIKeyPosY];
 }
 
 - (void)maybeFetch {
@@ -502,16 +584,16 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     BOOL showCount = DKPrefBool(DKLIKeyViewerCount);
     BOOL showDuration = DKPrefBool(DKLIKeyDuration);
     if (!showCount && !showDuration) {
-        self.capsule.hidden = YES;
+        [self hideCapsule];
         DKLIApplyExactCount(nil, nil); // 人数开关关：原生位恢复约数串
         return;
     }
-    if (![self hostVisible]) { self.capsule.hidden = YES; return; }
+    if (![self hostVisible]) { [self hideCapsule]; return; }
 
     // 当前房间（同 VC 上下滑切房会换模型）：ID 变了就清旧房数据。
     NSString *rid = nil;
     id model = DKLIRoomModel(self.host, &rid);
-    if (!rid.length) { self.capsule.hidden = YES; return; }
+    if (!rid.length) { [self hideCapsule]; return; }
     if (![rid isEqual:self.roomID]) {
         [self resetRoom];
         self.roomID = rid;
@@ -532,7 +614,7 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     if (!showCount) DKLIApplyExactCount(nil, nil);
 
     // 胶囊只显示时长（人数段 0.7.7.8 已去掉）。
-    if (!showDuration) { self.capsule.hidden = YES; return; }
+    if (!showDuration) { [self hideCapsule]; return; }
     NSString *text;
     if (self.startTime > 0) {
         long long elapsed = MAX(0, (long long)(now - self.startTime));
@@ -542,15 +624,18 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
         text = @"--:--:--";
     }
 
+    if ([self hasPresentedOverlay]) { [self hideCapsule]; return; }
     [self ensureCapsule];
-    UIView *root = self.host.viewIfLoaded;
-    UIView *container = root.window ?: root;
-    if (self.capsule.superview != container) [container addSubview:self.capsule];
+    DKLIPassthroughWindow *window = [self ensureOverlayWindow];
+    if (!window) { [self hideCapsule]; return; }
+    if (self.capsule.superview != window) [window addSubview:self.capsule];
+    window.target = self.capsule;
     if (![self.label.text isEqual:text]) {
         self.label.text = text;
         self.capsule.accessibilityLabel = text;
     }
     self.capsule.hidden = NO;
+    window.hidden = NO;
     [self layoutCapsule];
 }
 
