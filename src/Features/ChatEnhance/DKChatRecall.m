@@ -1,10 +1,11 @@
 // DKChatRecall.m — 消息防撤回（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 20:22:24
+// 版本日期: 2026-12-28 20:41:44
 //
 // 做法：对方消息的 content 原文在写入/渲染路径上顺手快照（内存 + 落盘），
 // 撤回后把原文还回去并让展示层按正常消息渲染。只快照对方消息，自己发的
-// 撤回照常消失；撤回记录直接显示在聊天界面该消息行内（居中灰色小条
-// 「对方撤回了一条消息」），不弹提醒，翻历史记录时记录仍在。
+// 撤回照常消失；撤回记录直接显示在聊天界面该消息行内（红色小标
+// 「已撤回」，贴在私聊时间标签右侧避开时间），不弹提醒，翻历史记录时
+// 记录仍在。
 //
 // 2026-12-28 真机无效根因（41.7.0 AwemeCore 反汇编核实）：
 // 1. 展示层撤回判定不看 TIMXOMessage.recalled / content 占位，只看
@@ -460,10 +461,11 @@ static void DKCEobserve(id message) {
     if (DKCEextIsRecalled(DKCErawSyncedExt(message))) DKCEmarkRecalled(message);
 }
 
-#pragma mark - 撤回记录条（消息行内居中灰色小条）
+#pragma mark - 撤回记录条（消息行内红色「已撤回」小标）
 
 static char kDKCErecallBadgeKey;
 static char kDKCErecallUpdatingKey;
+static char kDKCErecallSettleKey;
 
 // 该消息是否应显示撤回记录：开关开、对方消息、确已撤回、且有原文可保留。
 // 判定结果缓存在消息状态里（recordShown），cell layout 热路径只读缓存；
@@ -534,6 +536,49 @@ static id DKCEcellMessage(UITableViewCell *cell) {
     return nil;
 }
 
+// 找私聊时间标签（DKChatTimeLabel 挂在 contentView 上的小标签，文本
+// HH:mm / 昨天 HH:mm / MM-dd HH:mm / yyyy-MM-dd HH:mm）。撤回小标贴在
+// 它右侧，避免旧版居中贴底时与气泡旁的时间重叠。只认下半区的标签，
+// 免得误认原生居中时间；多个候选取最靠下的（气泡旁那个底对齐）。
+static BOOL DKCEisTimeLabelText(NSString *text) {
+    if (!text.length) return NO;
+    static NSRegularExpression *regex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        regex = [NSRegularExpression
+            regularExpressionWithPattern:
+                @"^(昨天 |\\d{4}-\\d{2}-\\d{2} |\\d{2}-\\d{2} )?\\d{2}:\\d{2}$"
+                                 options:0 error:nil];
+    });
+    return [regex numberOfMatchesInString:text options:0
+                                    range:NSMakeRange(0, text.length)] > 0;
+}
+
+static CGRect DKCEtimeLabelFrame(UIView *content, UILabel *badge) {
+    CGRect best = CGRectNull;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:content];
+    NSUInteger budget = 400;
+    while (stack.count && budget-- > 0) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        if (view != content && view != badge && !view.hidden && view.alpha >= 0.01 &&
+            [view isKindOfClass:UILabel.class] &&
+            DKCEisTimeLabelText(((UILabel *)view).text)) {
+            CGRect frame = [view convertRect:view.bounds toView:content];
+            if (!CGRectIsNull(frame) &&
+                frame.size.width >= 20 && frame.size.width <= 140 &&
+                frame.size.height >= 8 && frame.size.height <= 20 &&
+                CGRectGetMaxY(frame) > content.bounds.size.height * 0.4 &&
+                CGRectIntersectsRect(content.bounds, frame) &&
+                (CGRectIsNull(best) || CGRectGetMaxY(frame) > CGRectGetMaxY(best))) {
+                best = frame;
+            }
+        }
+        [stack addObjectsFromArray:view.subviews];
+    }
+    return best;
+}
+
 static void DKCEupdateRecallBadge(UITableViewCell *cell) {
     if (![cell isKindOfClass:UITableViewCell.class]) return;
     UILabel *badge = objc_getAssociatedObject(cell, &kDKCErecallBadgeKey);
@@ -549,12 +594,8 @@ static void DKCEupdateRecallBadge(UITableViewCell *cell) {
     }
     if (!badge) {
         badge = [UILabel new];
-        badge.text = @"对方撤回了一条消息";
-        badge.accessibilityLabel = @"对方撤回了一条消息";
         badge.isAccessibilityElement = YES;
-        badge.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
-        badge.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-        badge.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.55];
+        badge.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
         badge.textAlignment = NSTextAlignmentCenter;
         badge.layer.cornerRadius = 8;
         badge.layer.masksToBounds = YES;
@@ -562,13 +603,40 @@ static void DKCEupdateRecallBadge(UITableViewCell *cell) {
         objc_setAssociatedObject(cell, &kDKCErecallBadgeKey, badge,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    badge.text = @"已撤回";
+    badge.accessibilityLabel = @"已撤回";
+    badge.textColor = UIColor.systemRedColor;
+    badge.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.55];
     if (badge.superview != content) [content addSubview:badge];
     CGSize textSize = [badge sizeThatFits:CGSizeMake(content.bounds.size.width - 32, 16)];
     CGFloat width = ceil(textSize.width) + 16;
     CGFloat height = 16;
-    CGRect frame = CGRectMake(round((content.bounds.size.width - width) / 2.0),
-                              round(content.bounds.size.height - height - 2),
-                              width, height);
+    CGFloat cellWidth = content.bounds.size.width;
+    CGFloat cellHeight = content.bounds.size.height;
+    // 优先贴时间标签右侧同高（气泡 → 时间 → 已撤回 一行排开，不重叠）；
+    // 右侧放不下时移到时间上方，仍放不下贴时间左侧；没有时间标签
+    // （私聊时间开关关）时回退行内底部居中。
+    CGRect timeFrame = DKCEtimeLabelFrame(content, badge);
+    CGRect frame;
+    if (!CGRectIsNull(timeFrame)) {
+        CGFloat x = CGRectGetMaxX(timeFrame) + 6;
+        CGFloat y = CGRectGetMidY(timeFrame) - height / 2.0;
+        if (x + width > cellWidth - 4) {
+            CGFloat aboveY = CGRectGetMinY(timeFrame) - height - 2;
+            if (aboveY >= 2) {
+                x = MIN(MAX(4, CGRectGetMaxX(timeFrame) - width), cellWidth - width - 4);
+                y = aboveY;
+            } else {
+                x = MAX(4, CGRectGetMinX(timeFrame) - width - 6);
+            }
+        }
+        y = MIN(MAX(0, y), MAX(0, cellHeight - height));
+        frame = CGRectMake(round(x), round(y), width, height);
+    } else {
+        frame = CGRectMake(round((cellWidth - width) / 2.0),
+                           round(cellHeight - height - 2),
+                           width, height);
+    }
     objc_setAssociatedObject(cell, &kDKCErecallUpdatingKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGRectEqualToRect(badge.frame, frame)) badge.frame = frame;
@@ -578,6 +646,22 @@ static void DKCEupdateRecallBadge(UITableViewCell *cell) {
     if (content.subviews.lastObject != badge) [content bringSubviewToFront:badge];
     objc_setAssociatedObject(cell, &kDKCErecallUpdatingKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// layout 时时间标签可能在本模块之后才定位（hook 链顺序），下一轮
+// runloop 再校准一次小标位置；每 cell 合并调度，滚动时不堆积。
+static void DKCEscheduleRecallBadgeSettle(UITableViewCell *cell) {
+    UILabel *badge = objc_getAssociatedObject(cell, &kDKCErecallBadgeKey);
+    if (!badge || badge.hidden) return;
+    if (objc_getAssociatedObject(cell, &kDKCErecallSettleKey)) return;
+    objc_setAssociatedObject(cell, &kDKCErecallSettleKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UITableViewCell *weakCell = cell;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        objc_setAssociatedObject(weakCell, &kDKCErecallSettleKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKCEupdateRecallBadge(weakCell);
+    });
 }
 
 // 扫一遍窗口里的 cell 刷新记录条（实时撤回后让已显示的那行立刻带上记录）。
@@ -961,10 +1045,12 @@ static void DKCEcellPrepareForReuseHook(id cell, SEL selector) {
 static void DKCEcommonCellLayoutHook(id cell, SEL selector) {
     DKCEorigCommonCellLayout(cell, selector);
     DKCEupdateRecallBadge(cell);
+    DKCEscheduleRecallBadgeSettle(cell);
 }
 static void DKCEbaseCellLayoutHook(id cell, SEL selector) {
     DKCEorigBaseCellLayout(cell, selector);
     DKCEupdateRecallBadge(cell);
+    DKCEscheduleRecallBadgeSettle(cell);
 }
 static void DKCEbaseCellConfigHook(id cell, SEL selector, id message) {
     DKCEorigBaseCellConfig(cell, selector, message);
