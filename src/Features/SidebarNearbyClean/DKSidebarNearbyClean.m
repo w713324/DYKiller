@@ -1,5 +1,5 @@
 // DKSidebarNearbyClean.m — 左侧边栏隐藏「常用小程序」+ 同城隐藏「团购」入口（基线抖音 41.7.0）
-// 版本日期: 2026-12-28 17:03:39
+// 版本日期: 2026-12-28 17:27:39
 //
 // 研究结论（audit-41.7/classes.json 135314 类 + AwemeCore 属性/方法类型编码
 // 实测 + 字符串表；下列类/selector/签名逐一核实存在）：
@@ -107,6 +107,36 @@
 //      命中来源便于真机定位实际形态。
 //    - 节流诊断日志：每种来源+入口名只打一次（上限 64 条），只记入口
 //      标题或去参数截断的标识，不记完整 schema/账号信息。
+//
+// 4) 0.7.7.6 真机仍失效 + 本次按 DYYY 参考修复（2026-12-28）：
+//    上一版 70 个 hook 的类/selector/签名经二进制类型编码逐一核实全部
+//    存在且对得上，开关 key 与设置写入一致——不是 hook 装不上，而是
+//    同城顶端的团购菜单根本不走那些数据字段：它属于 SkyLight 顶区
+//    （Lynx/DSL 渲染，nearby_diamond#pages/top_life_service_entrance），
+//    数据经 gecko/DSL 模板下发，字段级过滤（lifeServiceEntries、
+//    transformerTabs、DSL JSON 猜结构）绕不过去。DYYY 的「隐藏同城
+//    顶端」（副标题：隐藏同城页顶端的团购等菜单）不做数据过滤，直接
+//    hook AWENearbyFullScreenViewModel 的 setShowSkyLight:/
+//    setHaveSkyLight: 传 nil 关掉整个 SkyLight 顶区；吃喝玩乐胶囊
+//    AWENearbySkyLightCapsuleView 在 layoutSubviews 里移除。DY778 无
+//    同城团购隐藏实现。本次照 DYYY 落地：SkyLight 门（setter 传 nil +
+//    getter 返回 nil + canShowSkyLightInFullScreen 返回 NO，防 ivar
+//    直写/直读绕过）+ 胶囊按标题/scheme 命中团购时隐藏。注意语义：
+//    SkyLight 顶区是一个整体，关它会连同顶区其他菜单一起隐藏（与
+//    DYYY 一致），这是顶区团购唯一可靠的关法；二级 tab/工具入口/
+//    原生金刚区仍走下面的数据过滤，只删团购一项。
+//    另补三个上一版漏掉的组装点：DSL 解析引擎 AWETransformerEngine
+//    （transformerElementWithDSLJSONString:globalParams: 等，入参 JSON
+//    与出参元素树双过滤）、AWENearbySkyLightViewModel 的
+//    settingResponse（自有属性，上一版只 hook 了 SettingsManager）、
+//    AWENearbyFullScreenViewModel 的 settingResponse/setSettings:；
+//    识别放宽 snake_case 字段、props/attributes 嵌套、JSON 字符串里
+//    的 \u56e2\u8d2d 转义（原文不含「团购」字面量时旧版直接放行）、
+//    入口容器改递归判定（文字不在直接子元素时旧版认不出）；
+//    设置响应白名单补 bannerResource/pendantModel/ugcActivityPandant/
+//    widgetModel/iconRules/geckoConfig/activityModel 与
+//    geckoConfigString/transformerGlobalConfig/extraInfo，
+//    pendant/widget 本身是团购跳转时整字段置 nil。
 //
 // 写法：纯 .m 防御式 swizzle（DKSN 前缀）。安装时按期望签名校验
 // （B 兼容 BOOL 的 B/c 编码），类未加载/方法不存在/签名不符跳过并在
@@ -226,7 +256,9 @@ static BOOL DKSNIsGroupBuyItemInternal(id item, NSUInteger depth, NSString **mat
         [item isKindOfClass:NSNumber.class]) return NO;
     for (NSString *key in @[ @"tabName", @"title", @"showName", @"name",
                              @"tabTitle", @"text", @"label", @"entranceName",
-                             @"displayName" ]) {
+                             @"displayName", @"tab_name", @"show_name",
+                             @"entrance_name", @"display_name", @"content",
+                             @"value", @"skyLightTitle", @"capsuleTitle" ]) {
         NSString *title = DKSNString(item, key);
         if (title && DKSNIsGroupBuyTitle(title)) {
             if (matchedName) *matchedName = title;
@@ -237,7 +269,13 @@ static BOOL DKSNIsGroupBuyItemInternal(id item, NSUInteger depth, NSString **mat
                              @"jumpTargetUrl", @"jumpURL", @"eventName",
                              @"btmDCode", @"elementId", @"elementID",
                              @"cardID", @"containerType", @"referString",
-                             @"widgetID", @"pendantID", @"activityID" ]) {
+                             @"widgetID", @"pendantID", @"activityID",
+                             @"jump_url", @"jump_target_url", @"schemaUrl",
+                             @"schema_url", @"linkUrl", @"link_url",
+                             @"actionUrl", @"action_url", @"targetUrl",
+                             @"target_url", @"scheme", @"schemeUrl",
+                             @"schemeURL", @"currentSchemeURL",
+                             @"redirectUrl", @"openUrl", @"deeplink" ]) {
         NSString *identifier = DKSNString(item, key);
         if (identifier && DKSNIsGroupBuyIdentifier(identifier)) {
             if (matchedName) *matchedName = identifier;
@@ -246,7 +284,8 @@ static BOOL DKSNIsGroupBuyItemInternal(id item, NSUInteger depth, NSString **mat
     }
     // 嵌套动作对象：顶部工具入口的标识在 action.jumpUrl，DSL 节点在
     // clickEvent(s) 的 schema/url 里，switchEntranceConfig 是嵌套入口模型。
-    for (NSString *key in @[ @"action", @"clickEvent", @"switchEntranceConfig" ]) {
+    for (NSString *key in @[ @"action", @"clickEvent", @"switchEntranceConfig",
+                             @"props", @"attributes", @"config" ]) {
         id nested = DKSNRead(item, key);
         if (nested && DKSNIsGroupBuyItemInternal(nested, depth + 1, matchedName)) {
             return YES;
@@ -267,7 +306,8 @@ static BOOL DKSNIsGroupBuyItem(id item, NSString **matchedName) {
 
 static NSArray *DKSNChildElements(id item) {
     for (NSString *key in @[ @"childElements", @"children", @"elements",
-                             @"subElements", @"nodes" ]) {
+                             @"subElements", @"nodes", @"items", @"list",
+                             @"components" ]) {
         id children = DKSNRead(item, key);
         if ([children isKindOfClass:NSArray.class] && [(NSArray *)children count]) {
             return children;
@@ -276,16 +316,43 @@ static NSArray *DKSNChildElements(id item) {
     return nil;
 }
 
-// DSL 入口容器：直接子元素是叶子团购文本（如图标+「团购」文字），
-// 整容器移除；子元素多的是行容器，不整删（下探逐个过滤），防误删整行。
+// DSL 入口容器（递归判定）：子树里有团购标题/标识、且带标题的叶子
+// 不超过 3 个（如图标+「团购」+副标题，文字可能隔一层 wrapper），
+// 整容器移除；标题叶子多的是行容器（美食/酒店/团购…并排），不整删、
+// 下探逐个过滤，防误删整行金刚区。
+static void DKSNSubtreeTitleStats(id item, NSUInteger depth,
+                                  NSUInteger *titleCount,
+                                  NSString **grouponName) {
+    if (!item || item == NSNull.null || depth > 4 || *titleCount > 3) return;
+    NSString *matchedName = nil;
+    if (DKSNIsGroupBuyItem(item, &matchedName)) {
+        (*titleCount)++;
+        if (!*grouponName) *grouponName = matchedName;
+    } else {
+        for (NSString *key in @[ @"title", @"text", @"name", @"showName",
+                                 @"tabName", @"content" ]) {
+            NSString *title = DKSNString(item, key);
+            if (title.length) { (*titleCount)++; break; }
+        }
+    }
+    for (id child in DKSNChildElements(item) ?: @[]) {
+        DKSNSubtreeTitleStats(child, depth + 1, titleCount, grouponName);
+        if (*titleCount > 3) return;
+    }
+}
+
 static BOOL DKSNIsGroupBuyEntryContainer(id item, NSString **matchedName) {
     NSArray *children = DKSNChildElements(item);
-    if (!children || children.count > 6) return NO;
+    if (!children || children.count > 8) return NO;
+    NSUInteger titleCount = 0;
+    NSString *grouponName = nil;
     for (id child in children) {
-        if (DKSNChildElements(child)) continue;  // 非叶子，不算入口容器证据
-        if (DKSNIsGroupBuyItem(child, matchedName)) return YES;
+        DKSNSubtreeTitleStats(child, 1, &titleCount, &grouponName);
+        if (titleCount > 3) return NO;
     }
-    return NO;
+    if (!grouponName) return NO;
+    if (matchedName) *matchedName = grouponName;
+    return YES;
 }
 
 #pragma mark - 深过滤
@@ -297,7 +364,10 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
 static id DKSNFilteredJSONString(NSString *string, NSUInteger depth,
                                  NSMutableSet<NSValue *> *stack, NSString *source) {
     // 只处理含团购标记的 JSON 字符串（DSL/配置），其余原样返回。
+    // 服务端下发的内层 JSON 可能把「团购」写成 \u56e2\u8d2d 转义，
+    // 原文不含字面量，旧版在这里直接放行。
     if ([string rangeOfString:@"团购"].location == NSNotFound &&
+        [string rangeOfString:@"\\u56e2"].location == NSNotFound &&
         [string rangeOfString:@"groupon"
                        options:NSCaseInsensitiveSearch].location == NSNotFound) {
         return string;
@@ -332,7 +402,10 @@ static NSArray<NSString *> *DKSNModelContainerFields(void) {
                     @"settingResponse", @"dualSearchBarSetting",
                     @"transformerElement", @"childElements", @"children",
                     @"tabsList", @"tabLists", @"bannerList",
-                    @"activityEntranceList", @"cellModel" ];
+                    @"activityEntranceList", @"cellModel",
+                    @"bannerResource", @"pendantModel",
+                    @"ugcActivityPandant", @"widgetModel", @"iconRules",
+                    @"geckoConfig", @"activityModel", @"settings" ];
     });
     return fields;
 }
@@ -342,7 +415,9 @@ static NSArray<NSString *> *DKSNModelJSONStringFields(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         fields = @[ @"transformerDSLString", @"transformerCardDSLString",
-                    @"topContainerData", @"nearbySecondaryTabSetting" ];
+                    @"topContainerData", @"nearbySecondaryTabSetting",
+                    @"geckoConfigString", @"transformerGlobalConfig",
+                    @"extraInfo" ];
     });
     return fields;
 }
@@ -458,6 +533,18 @@ static id DKSNFilteredValueInternal(id value, NSUInteger depth,
         for (NSString *field in DKSNModelContainerFields()) {
             id fieldValue = DKSNRead(value, field);
             if (!fieldValue) continue;
+            // 悬浮挂件/小部件本身就是团购跳转（schema/jumpURL 含
+            // groupon、无标题）时整字段置 nil，下探过滤删不掉它本身。
+            if (([field isEqualToString:@"pendantModel"] ||
+                 [field isEqualToString:@"ugcActivityPandant"] ||
+                 [field isEqualToString:@"widgetModel"])) {
+                NSString *matchedName = nil;
+                if (DKSNIsGroupBuyItem(fieldValue, &matchedName)) {
+                    DKSNLogHit(source, matchedName);
+                    DKSNWriteField(value, field, nil);
+                    continue;
+                }
+            }
             id filtered = DKSNFilteredValueInternal(fieldValue, depth + 1, stack, source);
             if (filtered != fieldValue) DKSNWriteField(value, field, filtered);
         }
@@ -757,6 +844,136 @@ static id DKSNToolIconInitHook(id owner, SEL selector, id model,
     return result;
 }
 
+#pragma mark - SkyLight 顶区门（DYYY「隐藏同城顶端」同款）
+
+// 同城顶端团购菜单属于 SkyLight 顶区整体（Lynx/DSL 渲染），数据层
+// 过滤绕不过去；DYYY 的做法是 setShowSkyLight:/setHaveSkyLight:
+// 传 nil 关掉整个顶区。这里再补 getter 与 canShow 门，防 ivar 直写
+// 后直读绕过 setter。开关关时全部走原实现。
+static void DKSNSkyLightGateSetterHook(id owner, SEL selector, id value) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (!original) return;
+    if (DKSNNearbyEnabled()) {
+        DKSNLogHit(DKSNSourceName(owner, selector), @"SkyLight顶区");
+        value = nil;
+    }
+    ((void (*)(id, SEL, id))original)(owner, selector, value);
+}
+
+static id DKSNSkyLightGateGetterHook(id owner, SEL selector) {
+    if (DKSNNearbyEnabled()) return nil;
+    IMP original = DKSNOriginalFor(owner, selector);
+    return original ? ((id (*)(id, SEL))original)(owner, selector) : nil;
+}
+
+static BOOL DKSNNearbyBoolGateHook(id owner, SEL selector) {
+    if (DKSNNearbyEnabled()) return NO;
+    IMP original = DKSNOriginalFor(owner, selector);
+    return original ? ((BOOL (*)(id, SEL))original)(owner, selector) : NO;
+}
+
+#pragma mark - DSL 解析引擎（入参 JSON + 出参元素树双过滤）
+
+// AWETransformerEngine 是 DSL 字符串变元素树的唯一入口：先过滤入参
+// JSON，再过滤出参元素树（childElements 数组删团购入口容器），
+// 任一层命中都生效，不依赖上游字段有没有被读到。
+static id DKSNEngineElementHook(id owner, SEL selector, id jsonString, id globalParams) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (!original) return nil;
+    id filteredString = jsonString;
+    if (DKSNNearbyEnabled() && [jsonString isKindOfClass:NSString.class]) {
+        filteredString = DKSNFilteredValue(jsonString,
+                                           DKSNSourceName(owner, selector));
+    }
+    id element = ((id (*)(id, SEL, id, id))original)(
+        owner, selector, filteredString, globalParams);
+    if (DKSNNearbyEnabled() && element) {
+        DKSNFilteredValue(element, DKSNSourceName(owner, selector));
+    }
+    return element;
+}
+
+static id DKSNEngineSingleArgHook(id owner, SEL selector, id argument) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (!original) return nil;
+    id filteredArgument = argument;
+    if (DKSNNearbyEnabled() && [argument isKindOfClass:NSString.class]) {
+        filteredArgument = DKSNFilteredValue(argument,
+                                             DKSNSourceName(owner, selector));
+    }
+    id result = ((id (*)(id, SEL, id))original)(owner, selector, filteredArgument);
+    if (DKSNNearbyEnabled() && result) {
+        result = DKSNFilteredValue(result, DKSNSourceName(owner, selector));
+    }
+    return result;
+}
+
+#pragma mark - SkyLight 胶囊（吃喝玩乐提示框）
+
+// DYYY 在 layoutSubviews 里 removeFromSuperview；这里只在胶囊标题/
+// scheme 命中团购时隐藏（开关关/复用为非团购时按标记还原），
+// 不误伤其他胶囊文案。
+static BOOL DKSNCapsuleIsGroupBuy(id capsule, NSString *title,
+                                  NSString *scheme, NSString **matchedName) {
+    if (title && DKSNIsGroupBuyTitle(title)) {
+        if (matchedName) *matchedName = title;
+        return YES;
+    }
+    if (scheme && DKSNIsGroupBuyIdentifier(scheme)) {
+        if (matchedName) *matchedName = scheme;
+        return YES;
+    }
+    id titleLabel = DKSNRead(capsule, @"titleLabel");
+    NSString *labelText = DKSNString(titleLabel, @"text");
+    if (labelText && DKSNIsGroupBuyTitle(labelText)) {
+        if (matchedName) *matchedName = labelText;
+        return YES;
+    }
+    NSString *currentScheme = DKSNString(capsule, @"currentSchemeURL");
+    if (currentScheme && DKSNIsGroupBuyIdentifier(currentScheme)) {
+        if (matchedName) *matchedName = currentScheme;
+        return YES;
+    }
+    return NO;
+}
+
+static void DKSNCapsuleLayoutHook(id owner, SEL selector) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (original) ((void (*)(id, SEL))original)(owner, selector);
+    NSString *matchedName = nil;
+    BOOL isGroupBuy = DKSNCapsuleIsGroupBuy(owner, nil, nil, &matchedName);
+    DKSNApplyDisplayHide(owner, isGroupBuy,
+                         DKSNSourceName(owner, selector), matchedName);
+}
+
+static void DKSNCapsuleUpdateTitleHook(id owner, SEL selector, id title) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (original) ((void (*)(id, SEL, id))original)(owner, selector, title);
+    NSString *matchedName = nil;
+    BOOL isGroupBuy = DKSNCapsuleIsGroupBuy(
+        owner, [title isKindOfClass:NSString.class] ? title : nil, nil,
+        &matchedName);
+    DKSNApplyDisplayHide(owner, isGroupBuy,
+                         DKSNSourceName(owner, selector), matchedName);
+}
+
+static void DKSNCapsuleUpdateFullHook(id owner, SEL selector, id title,
+                                      id iconURL, id schemeURL) {
+    IMP original = DKSNOriginalFor(owner, selector);
+    if (original) {
+        ((void (*)(id, SEL, id, id, id))original)(
+            owner, selector, title, iconURL, schemeURL);
+    }
+    NSString *matchedName = nil;
+    BOOL isGroupBuy = DKSNCapsuleIsGroupBuy(
+        owner,
+        [title isKindOfClass:NSString.class] ? title : nil,
+        [schemeURL isKindOfClass:NSString.class] ? schemeURL : nil,
+        &matchedName);
+    DKSNApplyDisplayHide(owner, isGroupBuy,
+                         DKSNSourceName(owner, selector), matchedName);
+}
+
 #pragma mark - 安装
 
 static void DKSNInstall(void) {
@@ -915,6 +1132,48 @@ static void DKSNInstall(void) {
              (IMP)DKSNToolIconInitHook, "@@:@qq");
     DKSNHook(@"AWENearbyMultiTabSelectedCollectionViewCell", @"configWithCellModel:",
              (IMP)DKSNDisplayConfigHook, "v@:@");
+
+    // 2f) SkyLight 顶区门（DYYY「隐藏同城顶端」同款，见文件头 4)）：
+    //     同城顶端团购菜单在 SkyLight 顶区内，关顶区才关得掉。
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"setShowSkyLight:",
+             (IMP)DKSNSkyLightGateSetterHook, "v@:@");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"setHaveSkyLight:",
+             (IMP)DKSNSkyLightGateSetterHook, "v@:@");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"updateHaveSkyLight:",
+             (IMP)DKSNSkyLightGateSetterHook, "v@:@");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"showSkyLight",
+             (IMP)DKSNSkyLightGateGetterHook, "@@:");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"haveSkyLight",
+             (IMP)DKSNSkyLightGateGetterHook, "@@:");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"canShowSkyLightInFullScreen",
+             (IMP)DKSNNearbyBoolGateHook, "B@:");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"settingResponse",
+             (IMP)DKSNNearbyGetterHook, "@@:");
+    DKSNHook(@"AWENearbyFullScreenViewModel", @"setSettings:",
+             (IMP)DKSNNearbySetterHook, "v@:@");
+
+    // 2g) SkyLight 胶囊：标题/scheme 命中团购时隐藏。
+    DKSNHook(@"AWENearbySkyLightCapsuleView", @"layoutSubviews",
+             (IMP)DKSNCapsuleLayoutHook, "v@:");
+    DKSNHook(@"AWENearbySkyLightCapsuleView", @"updateTitle:",
+             (IMP)DKSNCapsuleUpdateTitleHook, "v@:@");
+    DKSNHook(@"AWENearbySkyLightCapsuleView", @"updateWithTitle:iconURL:schemeURL:",
+             (IMP)DKSNCapsuleUpdateFullHook, "v@:@@@");
+
+    // 2h) DSL 解析引擎 + SkyLightViewModel 自有 settingResponse
+    //     （上一版漏掉的组装点）。
+    DKSNHook(@"AWETransformerEngine", @"transformerElementWithDSLJSONString:globalParams:",
+             (IMP)DKSNEngineElementHook, "@@:@@");
+    DKSNHook(@"AWETransformerEngine", @"transformerCardElementWithJSONString:",
+             (IMP)DKSNEngineSingleArgHook, "@@:@");
+    DKSNHook(@"AWETransformerEngine", @"allCardTemplateDictsWithDSLString:",
+             (IMP)DKSNEngineSingleArgHook, "@@:@");
+    DKSNHook(@"AWENearbySkyLightViewModel", @"setSettingResponse:",
+             (IMP)DKSNNearbySetterHook, "v@:@");
+    DKSNHook(@"AWENearbySkyLightViewModel", @"updateCurrentSettingResponse:",
+             (IMP)DKSNNearbySetterHook, "v@:@");
+    DKSNHook(@"AWENearbySkyLightViewModel", @"settingResponse",
+             (IMP)DKSNNearbyGetterHook, "@@:");
 }
 
 __attribute__((constructor)) static void DKSNConstructor(void) {
@@ -988,3 +1247,22 @@ __attribute__((constructor)) static void DKSNConstructor(void) {
 //   AWENearbyC2HeaderToolItemModel title/showName/action
 //   （AWENearbyC2HeaderToolItemActionModel jumpUrl/jumpTargetUrl/type）；
 //   AWENearbySkyLightLifeServiceModel title/schema。
+// 0.7.7.6 后新增核实（41.7.0 二进制属性/类型编码）：
+// AWENearbyFullScreenViewModel -setShowSkyLight:/-setHaveSkyLight:/
+//   -updateHaveSkyLight: ✓（v24@0:8@16，NSNumber 属性）
+//   -showSkyLight/-haveSkyLight ✓（@16@0:8）
+//   -canShowSkyLightInFullScreen ✓（B16@0:8）-settingResponse ✓
+//   -setSettings: ✓（AWENearbySettingsManager）
+// AWENearbySkyLightCapsuleView -updateTitle: ✓（v24@0:8@16）
+//   -updateWithTitle:iconURL:schemeURL: ✓（v40@0:8@16@24@32）
+//   titleLabel/currentSchemeURL 属性 ✓；layoutSubviews 为 UIView
+//   继承方法（v@:），class_addMethod 在子类加覆盖。
+// AWETransformerEngine -transformerElementWithDSLJSONString:globalParams:
+//   ✓（@32@0:8@16@24）-transformerCardElementWithJSONString: ✓
+//   -allCardTemplateDictsWithDSLString: ✓（均 @24@0:8@16）
+// AWENearbySkyLightViewModel -setSettingResponse:/
+//   -updateCurrentSettingResponse:/-settingResponse ✓
+// AWENearbySettingsResponse 另有 bannerResource/pendantModel/
+//   ugcActivityPandant/widgetModel/iconRules/geckoConfig/
+//   geckoConfigString/activityModel（只读）等字段；
+//   AWENearbyPendantModel schema、AWENearbyWidgetModel jumpURL。
