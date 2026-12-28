@@ -91,14 +91,20 @@ static BOOL ZSLCanCall(id obj, NSString *selName, const char *ret, const char *a
         return YES;
     } @catch (__unused NSException *e) { return NO; }
 }
-static NSString *ZSLRoomID(id obj) {
+static NSString *ZSLRoomIDInner(id obj, NSUInteger depth, NSHashTable *seen) {
+    if (!obj || depth > 8 || [seen containsObject:obj]) return nil;
+    [seen addObject:obj];
     NSString *room = ZSLID(ZSLGet(obj, @"roomID")) ?: ZSLID(ZSLGet(obj, @"roomIdStr")) ?:
                      ZSLID(ZSLGet(obj, @"roomId")) ?: ZSLID(ZSLGet(obj, @"room_id"));
     if (!room) {
         id model = ZSLGet(obj, @"roomModel");
-        if (model && model != obj) room = ZSLRoomID(model);
+        if (model && model != obj) room = ZSLRoomIDInner(model, depth + 1, seen);
     }
     return room;
+}
+static NSString *ZSLRoomID(id obj) {
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    return ZSLRoomIDInner(obj, 0, seen);
 }
 static id ZSLJSON(id v) {
     if (![v isKindOfClass:NSString.class] || [v length] > 1024 * 1024) return v;
@@ -319,10 +325,12 @@ static void ZSLRequest(NSDictionary *seed, NSString *operation, NSDictionary *bo
     NSString *room = ZSLRoom;
     NSString *activity = ZSLID(seed[@"activityID"]);
     __block BOOL finished = NO;
+    __block id keeper = nil; // 防请求途中 requester/model 被释放；finish（含超时）时清掉
     void (^finish)(NSDictionary *) = ^(NSDictionary *response) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (finished) return;
             finished = YES;
+            keeper = nil;
             done(response);
         });
     };
@@ -377,8 +385,7 @@ static void ZSLRequest(NSDictionary *seed, NSString *operation, NSDictionary *bo
             if (!ZSLCanCall(model, setter, "v", "@")) { finish(nil); return; }
             ((void (*)(id, SEL, id))objc_msgSend)(model, NSSelectorFromString(setter), plan[key]);
         }
-        // keeper 防请求途中被释放
-        __block id keeper = @[requester, model];
+        keeper = @[requester, model];
         void (^callback)(long long, NSDictionary *) = ^(long long code, NSDictionary *envelope) {
             (void)code;
             NSDictionary *raw = ZSLDict(ZSLJSON(ZSLDict(envelope)[@"raw"]));
@@ -675,16 +682,29 @@ static NSDictionary *ZSLPlan(NSDictionary *detail, NSDictionary *seed) {
 #pragma mark - 电商福袋状态机（每场每动作只尝试一次）
 
 static NSMutableDictionary<NSString *, NSMutableDictionary *> *ZSLStates;
+static NSMutableArray<NSString *> *ZSLStateOrder; // 按最近使用排序（旧->新），供淘汰
 static BOOL ZSLBusy;
 
 static NSMutableDictionary *ZSLStateFor(NSDictionary *seed) {
     if (!ZSLStates) ZSLStates = [NSMutableDictionary dictionary];
-    if (ZSLStates.count > 64) [ZSLStates removeAllObjects];
+    if (!ZSLStateOrder) ZSLStateOrder = [NSMutableArray array];
     NSString *key = [NSString stringWithFormat:@"%@/%@", seed[@"roomID"], seed[@"activityID"]];
     NSMutableDictionary *state = ZSLStates[key];
     if (!state) {
         state = [@{@"attempts": [NSMutableSet set], @"nextDetail": @0} mutableCopy];
         ZSLStates[key] = state;
+    }
+    state[@"lastSeen"] = @(NSDate.date.timeIntervalSince1970);
+    [ZSLStateOrder removeObject:key];
+    [ZSLStateOrder addObject:key]; // 当前活动移到最新，绝不被淘汰
+    // 超过 64 只淘汰最旧的（跳过当前活动），绝不整表清空（否则已尝试动作会重复执行）
+    while (ZSLStates.count > 64) {
+        NSString *oldest = nil;
+        for (NSString *candidate in ZSLStateOrder)
+            if (![candidate isEqualToString:key]) { oldest = candidate; break; }
+        if (!oldest) break;
+        [ZSLStateOrder removeObject:oldest];
+        [ZSLStates removeObjectForKey:oldest];
     }
     return state;
 }
