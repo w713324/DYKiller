@@ -1,10 +1,12 @@
-// DKLiveInfo.m — 直播间浮层：真实在线人数 + 已开播时长（基线抖音 41.7.0）。
+// DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
+// 版本日期: 2026-12-28 17:49:11
 //
-// 开关（NSUserDefaults，默认关，设置界面由主代理集成）：
-//   DYKillerLiveViewerCount  显示真实在线人数（精确值，非约数）：胶囊显示 +
-//                            原生右上角人数位同步换成精确值（见下 DYYY 口径）
-//   DYKillerLiveDuration     显示已开播时长（本地计时，实时走字）
-// 两开关独立控制各自文案段，都关不显示胶囊。
+// 开关（NSUserDefaults，默认关）：
+//   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
+//                            （如「10万+」→具体数字），不另加浮层/胶囊人数段
+//                            （0.7.7.8 Zhu 真机反馈：胶囊里的人数段去掉）。
+//   DYKillerLiveDuration     胶囊显示已开播时长（本地计时，实时走字），
+//                            与人数开关独立；关掉则无胶囊。
 //
 // 人数数据来源（类/方法均已在 audit-41.7/classes.json 核实存在），按可信度排序：
 //   1. 原生 trueValue（DYYY「直播真实人数」口径）：hook
@@ -12,19 +14,19 @@
 //      -refreshVerticalUserCount:horizontalUserCount:trueValue:——抖音把已格式化
 //      的约数串（如「1.2万」）与真实整数 trueValue 一起传进来、界面只显示约数串；
 //      开关开时把两个展示串换成 trueValue 精确值（原生位直接显示真值），同时
-//      按房间 ID 记下 trueValue 供胶囊用。这是 IM 推送的本房真值，最可信。
+//      按房间 ID 记下 trueValue 与 fragment 弱引用（供网络兜底回填原生位）。
+//      这是 IM 推送的本房真值，最可信。
 //   2. 原生通道兜底/刷新：AWENetworkService +getWithURLString:params:timeout:completion:
 //      拉 /webcast/room/info/（host 经 IESLiveHTTPClientWrapper +getCurrentHostURL
 //      取并白名单校验），取 data.user_count（或 data.stats.user_count）与
 //      data.create_time。只走抖音原生网络层（自带登录态签名），不自建 web 通道、
 //      不带 cookie 出境。trueValue 新鲜（10 秒内）时不发人数请求；否则每 5 秒
-//      刷新一次（单飞、仅前台可见时）。
-//   3. 本地模型（仅进房首帧/网络失败时垫底，永不覆盖 1/2）：
-//      IESLiveAudienceViewController.roomModel（AWELiveRoomModel）按 DY778
-//      在线人数优先序取 onlineCountByIM（rawRoom 上）> userCount > user_count；
-//      stats.userCountStr 是约数文案（「1.2万」），故意不用。本地 userCount 可能
-//      是进房快照甚至展示口径，故不与网络/trueValue 比新旧——旧版按变化时刻
-//      仲裁会让被推送更新的本地约数长期压过网络真值，已改掉。
+//      刷新一次（单飞、仅前台可见时）。网络人数拿到后经保存的 fragment 弱引用
+//      调原 refresh 方法回填原生人数位——trueValue hook 未触发/推送停滞时
+//      原地精确显示仍成立，不加浮层。
+//   3. 本地模型人数不再展示（0.7.7.8 起人数只原地显示，本地值可能是进房
+//      快照/展示口径，拿它覆盖原生位会显示旧数；模型解析只取房间 ID
+//      与开播时间）。
 //   时长：本地 startTime/createTime 优先，缺失时用接口 create_time 补，之后本地走字。
 //
 // 接口事实借鉴 DYYY（MIT）直播真实人数、DY778（MIT）直播信息模块与 ZDY 直播
@@ -113,15 +115,6 @@ static NSTimeInterval DKLITimestamp(id v) {
     return t;
 }
 
-static NSString *DKLIGrouped(NSString *digits) {
-    NSMutableString *out = [NSMutableString string];
-    for (NSUInteger i = 0; i < digits.length; i++) {
-        if (i && (digits.length - i) % 3 == 0) [out appendString:@","];
-        [out appendFormat:@"%C", [digits characterAtIndex:i]];
-    }
-    return out;
-}
-
 #pragma mark - 房间模型解析
 
 // 在对象图里找带房间 ID 的模型（优先同时带人数/时间字段的）。
@@ -169,19 +162,8 @@ static id DKLIRoomModel(UIViewController *host, NSString **roomIDOut) {
     return nil;
 }
 
-// 本地模型人数（DY778 优先序）：onlineCountByIM（IM 实时真值，在 rawRoom
-// 即 HTSLiveRoom 上）> userCount > user_count。stats.userCountStr 是约数
-// 文案（「1.2万」），故意不用。仅作垫底，永不覆盖 trueValue / 网络真值。
-static NSString *DKLILocalCount(id model) {
-    NSString *c = DKLIDigits(DKLIGet(model, @"onlineCountByIM"));
-    if (!c.length) c = DKLIDigits(DKLIGet(DKLIGet(model, @"rawRoom"), @"onlineCountByIM"));
-    if (!c.length) c = DKLIDigits(DKLIGet(model, @"userCount"));
-    if (!c.length) c = DKLIDigits(DKLIGet(model, @"user_count"));
-    return c;
-}
-
 // 原生 trueValue 最新一次捕获（DYYY 口径 hook 写入，见文件尾）：
-// 按房间 ID 作用域，胶囊只认同房的值，防上下滑切房串房。
+// 按房间 ID 作用域，只认同房的值，防上下滑切房串房。
 static NSString *DKLITrueCount;
 static NSString *DKLITrueRoomID;
 static NSTimeInterval DKLITrueAt;
@@ -287,7 +269,11 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
     });
 }
 
-#pragma mark - 胶囊浮层与状态
+// 原地精确显示的回填/恢复（实现见文件尾 hook 区）：count 非空且开关开时
+// 把精确值写回原生人数位；count 为 nil 表示恢复原生约数串。
+static void DKLIApplyExactCount(NSString *roomID, NSString *count);
+
+#pragma mark - 时长胶囊与状态
 
 @interface DKLILiveInfoState : NSObject
 @property(nonatomic, weak) UIViewController *host;
@@ -298,9 +284,7 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
 @property(nonatomic) BOOL dragging;
 @property(nonatomic, copy) NSString *roomID;
 @property(nonatomic, weak) id model;
-// 人数：本地值/网络值各带时刻，显示较新者。
-@property(nonatomic, copy) NSString *localCount;
-@property(nonatomic) NSTimeInterval localCountAt;
+// 网络兜底人数（trueValue 停滞时回填原生位）。
 @property(nonatomic, copy) NSString *netCount;
 @property(nonatomic) NSTimeInterval netCountAt;
 @property(nonatomic) NSTimeInterval startTime;      // 已确定开播时刻，0=未知
@@ -321,7 +305,6 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
 
 - (void)resetRoom {
     self.generation++;
-    self.localCount = nil; self.localCountAt = 0;
     self.netCount = nil; self.netCountAt = 0;
     self.startTime = 0;
     self.fetching = NO; self.lastFetchAt = 0;
@@ -470,6 +453,7 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
         if (count.length) {
             state.netCount = count;
             state.netCountAt = NSDate.date.timeIntervalSince1970;
+            DKLIApplyExactCount(rid, count);
         }
         if (state.startTime <= 0 && create > 0) state.startTime = create;
         [state tick];
@@ -480,7 +464,11 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
     if (!self.active) return;
     BOOL showCount = DKPrefBool(DKLIKeyViewerCount);
     BOOL showDuration = DKPrefBool(DKLIKeyDuration);
-    if (!showCount && !showDuration) { self.capsule.hidden = YES; return; }
+    if (!showCount && !showDuration) {
+        self.capsule.hidden = YES;
+        DKLIApplyExactCount(nil, nil); // 人数开关关：原生位恢复约数串
+        return;
+    }
     if (![self hostVisible]) { self.capsule.hidden = YES; return; }
 
     // 当前房间（同 VC 上下滑切房会换模型）：ID 变了就清旧房数据。
@@ -494,49 +482,32 @@ static void DKLIRequestRoomInfo(NSString *roomID, NSString *anchorID, NSString *
     self.model = model;
 
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    NSString *local = DKLILocalCount(model);
-    if (local.length && ![local isEqual:self.localCount]) {
-        self.localCount = local;
-        self.localCountAt = now;
-    }
     if (self.startTime <= 0) self.startTime = DKLILocalStart(model);
 
     [self maybeFetch];
 
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (showCount) {
-        // 可信度仲裁：本房 trueValue > 网络 user_count > 本地模型。
-        // trueValue 与网络同为真值，两者比新旧（trueValue 停滞超 20 秒且网络
-        // 更新时让网络接管）；本地值可能是快照/展示口径，永不覆盖前两者。
-        NSString *count = nil;
-        BOOL trueHere = DKLITrueCount.length && [DKLITrueRoomID isEqual:rid];
-        if (trueHere && (!self.netCount.length || DKLITrueAt >= self.netCountAt ||
-                         now - DKLITrueAt <= 20))
-            count = DKLITrueCount;
-        else if (self.netCount.length)
-            count = self.netCount;
-        else if (trueHere)
-            count = DKLITrueCount;
-        else
-            count = self.localCount;
-        [parts addObject:count.length
-            ? [NSString stringWithFormat:@"在线 %@", DKLIGrouped(count)]
-            : @"在线 —"];
-    }
-    if (showDuration) {
-        if (self.startTime > 0) {
-            long long elapsed = MAX(0, (long long)(now - self.startTime));
-            [parts addObject:[NSString stringWithFormat:@"已播 %02lld:%02lld:%02lld",
-                              elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60]];
-        } else {
-            [parts addObject:@"已播 --:--:--"];
-        }
+    // 人数只原地显示：trueValue 停滞且网络值更新时，把网络值回填原生位
+    // （fetch 回调已回填一次，这里兜 fragment 晚出现/开关刚打开的情况；
+    // DKLIApplyExactCount 内部按已应用值去重，不会每秒重复刷新原生位）。
+    if (showCount && self.netCount.length &&
+        (![DKLITrueRoomID isEqual:rid] || self.netCountAt > DKLITrueAt))
+        DKLIApplyExactCount(rid, self.netCount);
+    if (!showCount) DKLIApplyExactCount(nil, nil);
+
+    // 胶囊只显示时长（人数段 0.7.7.8 已去掉）。
+    if (!showDuration) { self.capsule.hidden = YES; return; }
+    NSString *text;
+    if (self.startTime > 0) {
+        long long elapsed = MAX(0, (long long)(now - self.startTime));
+        text = [NSString stringWithFormat:@"已播 %02lld:%02lld:%02lld",
+                elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60];
+    } else {
+        text = @"已播 --:--:--";
     }
 
     [self ensureCapsule];
     UIView *root = self.host.viewIfLoaded;
     if (self.capsule.superview != root) [root addSubview:self.capsule];
-    NSString *text = [parts componentsJoinedByString:@" · "];
     if (![self.label.text isEqual:text]) {
         self.label.text = text;
         self.capsule.accessibilityLabel = text;
@@ -650,31 +621,77 @@ static BOOL DKLIInstallOne(Class cls, NSString *selName, IMP imp, IMP *orig,
 
 static IMP DKLIOrigRefreshUserCount;
 
+// fragment 弱引用与最近一次原生约数串：网络兜底回填、开关关时恢复都靠它。
+static __weak id DKLIFragment;
+static NSString *DKLIFragmentRoomID;
+static NSString *DKLINativeVertical;
+static NSString *DKLINativeHorizontal;
+static NSInteger DKLINativeTrueValue;
+static NSString *DKLIAppliedCount;   // 已写回原生位的精确值（去重）
+static NSString *DKLIAppliedRoomID;
+
+static void DKLIApplyExactCount(NSString *roomID, NSString *count) {
+    if (!DKLIOrigRefreshUserCount || !DKLIFragment) return;
+    if (!count.length || !DKPrefBool(DKLIKeyViewerCount)) {
+        // 恢复约数串（开关关时）；没应用过精确值就不打扰原生位。
+        if (!DKLIAppliedCount.length) return;
+        DKLIAppliedCount = nil;
+        DKLIAppliedRoomID = nil;
+        if (DKLINativeVertical.length || DKLINativeHorizontal.length)
+            ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
+                DKLIFragment,
+                NSSelectorFromString(
+                    @"refreshVerticalUserCount:horizontalUserCount:trueValue:"),
+                DKLINativeVertical, DKLINativeHorizontal, DKLINativeTrueValue);
+        return;
+    }
+    // 只回填同房 fragment（fragment 房间未知时放行：它就在当前房层级里，
+    // 切房后 hook 会先更新作用域；已知且不同房绝不串房）。
+    if (DKLIFragmentRoomID.length && ![DKLIFragmentRoomID isEqual:roomID]) return;
+    if ([DKLIAppliedCount isEqual:count] && [DKLIAppliedRoomID isEqual:roomID])
+        return;
+    DKLIAppliedCount = count;
+    DKLIAppliedRoomID = roomID;
+    ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
+        DKLIFragment,
+        NSSelectorFromString(
+            @"refreshVerticalUserCount:horizontalUserCount:trueValue:"),
+        count, count, (NSInteger)count.longLongValue);
+}
+
 static void DKLIRefreshUserCount(id self_, SEL _cmd, id vertical, id horizontal,
                                  NSInteger trueValue) {
+    // 记下 fragment 与原生约数串（开关关时恢复、网络兜底回填都要用）。
+    DKLIFragment = self_;
+    if ([vertical isKindOfClass:NSString.class]) DKLINativeVertical = vertical;
+    if ([horizontal isKindOfClass:NSString.class]) DKLINativeHorizontal = horizontal;
+    DKLINativeTrueValue = trueValue;
+    NSString *rid = nil;
+    DKLIRoomModel((UIViewController *)self_, &rid);
+    if (rid.length) DKLIFragmentRoomID = rid;
     if (trueValue > 0 && DKPrefBool(DKLIKeyViewerCount)) {
         NSString *real = [NSString stringWithFormat:@"%ld", (long)trueValue];
-        // 按房间记下真值供胶囊用；解析不到房间 ID 时只换原生展示串，
-        // 胶囊不认无作用域的值，防切房串房。
-        NSString *rid = nil;
-        DKLIRoomModel((UIViewController *)self_, &rid);
         if (rid.length) {
             DKLITrueCount = real;
             DKLITrueRoomID = rid;
             DKLITrueAt = NSDate.date.timeIntervalSince1970;
+            DKLIAppliedCount = real;
+            DKLIAppliedRoomID = rid;
         }
         if (DKLIOrigRefreshUserCount)
             ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
                 self_, _cmd, real, real, trueValue);
         return;
     }
+    DKLIAppliedCount = nil;
+    DKLIAppliedRoomID = nil;
     if (DKLIOrigRefreshUserCount)
         ((void (*)(id, SEL, id, id, NSInteger))DKLIOrigRefreshUserCount)(
             self_, _cmd, vertical, horizontal, trueValue);
 }
 
 // 签名须为 v@:@@q（41.7 转储核实类/方法存在）；不符则不装，
-// 人数自动退回网络 /webcast/room/info/ + 本地模型垫底。
+// 此时 fragment 弱引用拿不到、网络人数无处回填，原生位保持约数。
 static void DKLIInstallRealCount(void) {
     if (DKLIOrigRefreshUserCount) return;
     Class cls = NSClassFromString(@"IESLiveUserSeqlistFragment");
