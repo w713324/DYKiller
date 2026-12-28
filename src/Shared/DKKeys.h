@@ -139,8 +139,8 @@ static NSString *const DKKeyMusicAlpha            = @"DYKillerMusicAlpha";
 static NSString *const DKKeyInteractionScale      = @"DYKillerInteractionScale";
 static NSString *const DKKeyAvatarScale            = @"DYKillerAvatarScale";
 static NSString *const DKKeyMusicScale             = @"DYKillerMusicScale";
-static NSString *const DKKeyInteractionDisplay    = @"DYKillerInteractionDisplay";
-// 四个互动按钮各自的显示方式（同上三档）；未设置时沿用上面旧总开关的值。
+static NSString *const DKKeyInteractionDisplay    = @"DYKillerInteractionDisplay";  // 旧总开关，仅供迁移到下面四个单项后清除
+// 四个互动按钮各自的显示方式（同上三档）。
 static NSString *const DKKeyInteractionLikeDisplay     = @"DYKillerInteractionLikeDisplay";
 static NSString *const DKKeyInteractionCommentDisplay  = @"DYKillerInteractionCommentDisplay";
 static NSString *const DKKeyInteractionFavoriteDisplay = @"DYKillerInteractionFavoriteDisplay";
