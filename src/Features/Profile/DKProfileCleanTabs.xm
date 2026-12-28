@@ -109,10 +109,33 @@ static NSArray *DKProfileTabFilterInfos(AWEUserProfileTabHelper *helper, NSArray
     if ([helper respondsToSelector:@selector(assembledTabTitles)] &&
         [helper respondsToSelector:@selector(setAssembledTabTitles:)]) {
         NSArray *titles = [helper assembledTabTitles];
-        if ([titles isKindOfClass:NSArray.class] && titles.count == infos.count) {
-            NSMutableArray *keptTitles = [titles mutableCopy];
-            [keptTitles removeObjectsAtIndexes:removed];
-            [helper setAssembledTabTitles:[keptTitles copy]];
+        if ([titles isKindOfClass:NSArray.class] && titles.count) {
+            // 41.7 assembledTabTitles 不是平行数组，而是 [标题, 选中标题, 备份标题]
+            // 三组子数组（p_primaryTabTitlesWithInfos:providers:showNumberInTitle:
+            // 返回 count=3），每组与 infos 平行；segment 按它显示，不按组过滤
+            // 就会出现 infos 已过滤、标题栏仍全显。元素是数组时逐组过滤，
+            // 元素是字符串且数量平行时按旧平行数组过滤。
+            BOOL grouped = YES;
+            for (id group in titles) {
+                if (![group isKindOfClass:NSArray.class]) { grouped = NO; break; }
+            }
+            if (grouped) {
+                NSMutableArray *keptGroups = [NSMutableArray arrayWithCapacity:titles.count];
+                for (NSArray *group in titles) {
+                    if (group.count == infos.count) {
+                        NSMutableArray *keptGroup = [group mutableCopy];
+                        [keptGroup removeObjectsAtIndexes:removed];
+                        [keptGroups addObject:[keptGroup copy]];
+                    } else {
+                        [keptGroups addObject:group];
+                    }
+                }
+                [helper setAssembledTabTitles:[keptGroups copy]];
+            } else if (titles.count == infos.count) {
+                NSMutableArray *keptTitles = [titles mutableCopy];
+                [keptTitles removeObjectsAtIndexes:removed];
+                [helper setAssembledTabTitles:[keptTitles copy]];
+            }
         }
     }
     return filtered;
