@@ -2,6 +2,7 @@
 #import "DKContentFilter.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <limits.h>
+#import <math.h>
 
 BOOL DKFilterParseInteger(NSString *text, long long *value) {
     if (![text isKindOfClass:NSString.class]) return NO;
@@ -92,6 +93,25 @@ DKFilterInsertDecision DKFilterSpecialCardInsert(id businessID, id model, DKFilt
     return [refer isEqualToString:@"homepage_hot"] ? DKFilterInsertCancel : DKFilterInsertKeep;
 }
 
+// 作品发布时间（createTime，秒/毫秒/微秒都归一到秒）；缺失或脏数据返回 NO，调用方保留作品。
+static BOOL DKFilterCreateTime(id model, NSTimeInterval *value) {
+    id raw = DKFilterObject(model, @selector(createTime));
+    double seconds = 0;
+    if ([raw isKindOfClass:NSDate.class]) seconds = [raw timeIntervalSince1970];
+    else if ([raw isKindOfClass:NSNumber.class]
+             && CFGetTypeID((__bridge CFTypeRef)raw) != CFBooleanGetTypeID()) seconds = [raw doubleValue];
+    else if ([raw isKindOfClass:NSString.class]) {
+        NSScanner *scanner = [NSScanner scannerWithString:raw];
+        if (![scanner scanDouble:&seconds] || !scanner.isAtEnd) return NO;
+    } else return NO;
+    if (!isfinite(seconds) || seconds <= 0) return NO;
+    for (unsigned i = 0; i < 3 && seconds > 4102444800.0; i++) seconds /= 1000.0; // 毫秒/微秒转秒
+    if (seconds < 978307200.0) return NO; // 2001 年前视为脏数据
+    if (seconds > NSDate.date.timeIntervalSince1970 + 86400) return NO; // 未来时间保留
+    if (value) *value = seconds;
+    return YES;
+}
+
 id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
                      DKFilterStage stage, DKFilterCounts *result) {
     DKFilterCounts counts = {0};
@@ -105,7 +125,10 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
     BOOL article = config.removeArticles && (stage & DKFilterStageArticle);
     BOOL notes = config.removeMerchantNotes && (stage & DKFilterStageMerchantNote);
     BOOL likes = config.lowLikes && config.minimumLikes > 0 && (stage & DKFilterStageLikes);
-    BOOL recommended = live || music || cards || article || notes || likes;
+    BOOL timeLimit = config.timeLimitDays > 0 && (stage & DKFilterStageTimeLimit);
+    BOOL recommended = live || music || cards || article || notes || likes || timeLimit;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSTimeInterval timeLimitSeconds = (NSTimeInterval)config.timeLimitDays * 86400.0;
     if (!ads && !recommended) { if (result) *result = counts; return array; }
 
     NSMutableIndexSet *removed = [NSMutableIndexSet indexSet];
@@ -127,11 +150,22 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
                 [removed addIndex:index]; counts.articles++;
             } else if (notes && DKFilterIsMerchantNote(model)) {
                 [removed addIndex:index]; counts.merchantNotes++;
-            } else if (likes && !reason) {
-                id statistics = DKFilterObject(model, @selector(statistics));
-                long long count = 0;
-                if (!DKFilterLikeCount(DKFilterObject(statistics, @selector(diggCount)), &count)) counts.unknownLikes++;
-                else if (count < config.minimumLikes) { [removed addIndex:index]; counts.likes++; }
+            } else if (!reason && (timeLimit || likes)) {
+                // 时限与低赞顺序判定：超时先移除，未超时再看点赞（广告不走这两项）。
+                BOOL removedByTime = NO;
+                if (timeLimit) {
+                    NSTimeInterval created = 0;
+                    if (!DKFilterCreateTime(model, &created)) counts.unknownTime++;
+                    else if (now - created > timeLimitSeconds) {
+                        [removed addIndex:index]; counts.timeLimit++; removedByTime = YES;
+                    }
+                }
+                if (!removedByTime && likes) {
+                    id statistics = DKFilterObject(model, @selector(statistics));
+                    long long count = 0;
+                    if (!DKFilterLikeCount(DKFilterObject(statistics, @selector(diggCount)), &count)) counts.unknownLikes++;
+                    else if (count < config.minimumLikes) { [removed addIndex:index]; counts.likes++; }
+                }
             }
         }
         index++;
