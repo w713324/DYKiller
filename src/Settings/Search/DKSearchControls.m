@@ -3,11 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 static const NSTimeInterval kDKSearchContentFade = 0.20;
 static UIVisualEffect *DKSearchGlassEffect(void) {
-    if (@available(iOS 26.0, *)) {
-        UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
-        effect.interactive = YES;
-        return effect;
-    }
+    // 无液态玻璃版：搜索控件统一用系统模糊材质。
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial];
 }
 
@@ -20,29 +16,16 @@ static void DKSearchInstallMaterial(UIVisualEffectView *view) {
 
 static void DKSearchApplyCapsule(UIVisualEffectView *view) {
     if (!view) return;
-    if (@available(iOS 26.0, *)) {
-        view.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-    } else {
-        view.layer.cornerRadius = CGRectGetHeight(view.bounds) / 2.0;
-        view.layer.cornerCurve = kCACornerCurveContinuous;
-        view.clipsToBounds = YES;
-    }
+    view.layer.cornerRadius = CGRectGetHeight(view.bounds) / 2.0;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.clipsToBounds = YES;
 }
 
 static void DKSearchApplyRadius(UIVisualEffectView *view, CGFloat radius) {
     if (!view) return;
-    if (@available(iOS 26.0, *)) {
-        view.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]];
-        // 玻璃圆角不裁剪 contentView；表格悬停标题下的滚动边缘效果按矩形绘制，需按同一圆角裁掉。
-        view.contentView.layer.cornerRadius = radius;
-        view.contentView.layer.cornerCurve = kCACornerCurveContinuous;
-        view.contentView.clipsToBounds = YES;
-    } else {
-        view.layer.cornerRadius = radius;
-        view.layer.cornerCurve = kCACornerCurveContinuous;
-        view.clipsToBounds = YES;
-    }
+    view.layer.cornerRadius = radius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.clipsToBounds = YES;
 }
 
 #pragma mark - 玻璃圆钮（搜索 / 关闭共用）
@@ -78,18 +61,6 @@ static void DKSearchApplyRadius(UIVisualEffectView *view, CGFloat radius) {
         _appliedSide = 0.0;
         [self setNeedsLayout];
         return;
-    }
-    // 符号替换过渡：旧符号缩小退场后新符号放大进场，两个图标不会叠在一起。
-    // 过渡类在 Symbols.framework（iOS 17+），按类名取用，不链接该框架。
-    if (@available(iOS 17.0, *)) {
-        NSSymbolContentTransition *transition =
-            [NSClassFromString(@"NSSymbolReplaceContentTransition") replaceDownUpTransition];
-        if (transition) {
-            [UIView performWithoutAnimation:^{
-                [self.iconView setSymbolImage:image withContentTransition:transition];
-            }];
-            return;
-        }
     }
     [UIView transitionWithView:self.iconView duration:kDKSearchContentFade
                        options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
@@ -229,14 +200,7 @@ static void DKSearchApplyRadius(UIVisualEffectView *view, CGFloat radius) {
 // 与玻璃材质同口径：有尺寸后才写入容器效果。
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (@available(iOS 26.0, *)) {
-        if (CGRectGetWidth(self.bounds) < 8.0 || CGRectGetHeight(self.bounds) < 8.0) return;
-        if (self.effect && fabs(_appliedSpacing - _mergeSpacing) < 0.5) return;
-        _appliedSpacing = _mergeSpacing;
-        UIGlassContainerEffect *effect = [[UIGlassContainerEffect alloc] init];
-        effect.spacing = _mergeSpacing;
-        [UIView performWithoutAnimation:^{ self.effect = effect; }];
-    }
+    // 无液态玻璃版：容器不施加玻璃容器效果，子控件各自用模糊材质。
 }
 
 @end
