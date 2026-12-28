@@ -1,5 +1,5 @@
 // DKLiveInfo.m — 直播真实人数（原地精确显示）+ 已开播时长胶囊（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 20:22:16
+// 版本日期: 2026-12-28 20:44:29
 //
 // 开关（NSUserDefaults，默认关）：
 //   DYKillerLiveViewerCount  真实在线人数只在原生人数位原地显示精确值
@@ -397,15 +397,15 @@ static void DKLIApplyExactCount(NSString *roomID, NSString *count);
     if (self.capsule) return;
     UIView *capsule = [DKLICapsuleView new];
     capsule.userInteractionEnabled = YES;
-    capsule.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.55];
+    capsule.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.30];
     capsule.layer.cornerCurve = kCACornerCurveContinuous;
     capsule.layer.masksToBounds = YES;
     capsule.isAccessibilityElement = YES;
 
     UILabel *label = [UILabel new];
     label.userInteractionEnabled = NO;
-    label.textColor = UIColor.whiteColor;
-    label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    label.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.88];
+    label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
     label.textAlignment = NSTextAlignmentCenter;
     label.numberOfLines = 1;
     [capsule addSubview:label];
