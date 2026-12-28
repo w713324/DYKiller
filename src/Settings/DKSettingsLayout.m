@@ -470,9 +470,6 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyLiveLuckyBag, @"ic_msg_outlined_20"),
             DKRow(DKKeyLiveSuperLucky, @"ic_msg_outlined_20"),
             DKRow(DKKeyLivePoints, @"ic_clock_outlined_20"),
-            DKRow(DKKeyLiveQuality, @"ic_user_outlined_20"),
-            DKRow(DKKeyLiveDisableAutoEnter, @"ic_eyeslash_outlined_20"),
-            DKRow(DKKeyLiveDisablePCDN, @"ic_eyeslash_outlined_20"),
         ]),
     ]);
 

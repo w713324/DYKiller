@@ -91,8 +91,7 @@
 //       AWEFeedLiveTabRevisitControlView（直播页回访/发现控件）。
 //   19) HideEnterLiveTip 隐藏进入直播提示：AWELiveFeedStatusLabel +
 //       AWELivePrestreamGuideView（只藏标签/引导本身，不藏祖先容器，
-//       比 DYYY 藏祖父视图保守；自动进房由 LiveAssist 的
-//       禁用自动进入直播开关单独控制）。
+//       比 DYYY 藏祖父视图保守）。
 //   20) 房间按钮组（IESLiveButton 按 accessibilityLabel 匹配、只藏
 //       按钮本身可恢复，DYYY 是 removeFromSuperview/藏父视图）：
 //       HideClearButton 退出清屏、HideMirrorButton 投屏、

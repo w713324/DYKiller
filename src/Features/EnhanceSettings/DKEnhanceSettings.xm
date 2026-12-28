@@ -65,7 +65,7 @@
         @[ DKKeyLiveHideLiveDiscovery, @"隐藏直播发现",
            @"不显示直播页发现/回访控件。" ],
         @[ DKKeyLiveHideEnterLiveTip, @"隐藏进入直播提示",
-           @"直播卡片上不显示进入直播提示（自动进房另由「禁止自动进入直播」控制）。" ],
+           @"直播卡片上不显示进入直播提示。" ],
         @[ DKKeyLiveHideClearButton, @"隐藏退出清屏",
            @"直播间内不显示退出清屏按钮。" ],
         @[ DKKeyLiveHideMirrorButton, @"隐藏投屏按钮",
@@ -86,10 +86,6 @@
            @"自动参与超级福袋中明确免费的已知任务（观看/指定评论/免费购物粉丝团）；付费与未知任务跳过。" ],
         @[ DKKeyLivePoints, @"直播自动领积分",
            @"在直播间内静默检查并领取已完成的观看积分/奖励，当日领完即停。" ],
-        @[ DKKeyLiveDisableAutoEnter, @"禁止自动进入直播",
-           @"直播卡片倒计时结束不自动进房，手动点击进入正常。" ],
-        @[ DKKeyLiveDisablePCDN, @"禁用直播PCDN",
-           @"不启动直播 PCDN（P2P 上行分发），只走普通拉流。" ],
     ];
     for (NSArray<NSString *> *entry in items) {
         NSString *key = entry[0], *title = entry[1], *info = entry[2];
@@ -97,12 +93,4 @@
             return DKSettingsWithInfo(DKMakeSwitch(key, title, info), info);
         });
     }
-    DKSettingsRegister(DKKeyLiveQuality, ^AWESettingItemModel *{
-        NSString *info = @"进直播间默认切到所选画质，该档不存在时向低档回退；自动为不干预。";
-        return DKSettingsWithInfo(
-            DKMakeChoice(DKKeyLiveQuality, @"默认直播画质",
-                         @[ @"自动", @"最高可用", @"原画", @"蓝光帧彩",
-                            @"蓝光", @"超清", @"高清", @"标清" ]),
-            info);
-    });
 }

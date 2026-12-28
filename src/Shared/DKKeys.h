@@ -617,11 +617,5 @@ static NSString *const DKKeyLiveLuckyBag = @"DYKillerLiveLuckyBag";
 static NSString *const DKKeyLiveSuperLucky = @"DYKillerLiveSuperLucky";
 // 直播自动领积分/领奖。
 static NSString *const DKKeyLivePoints = @"DYKillerLivePoints";
-// 默认直播画质单选下标（0=自动）。
-static NSString *const DKKeyLiveQuality = @"DYKillerLiveQuality";
-// 禁止直播卡片自动进入直播间。
-static NSString *const DKKeyLiveDisableAutoEnter = @"DYKillerLiveDisableAutoEnter";
-// 禁用直播 PCDN。
-static NSString *const DKKeyLiveDisablePCDN = @"DYKillerLiveDisablePCDN";
 
 #endif /* DKKeys_h */
