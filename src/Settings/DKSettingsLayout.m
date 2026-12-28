@@ -299,7 +299,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInteractionOffset, @"ic_doublearrowup_outlined_20"),
                 ]),
                 DKSection(@"显示方式", @[
-                    DKRow(DKKeyInteractionDisplay, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInteractionLikeDisplay, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInteractionCommentDisplay, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyInteractionFavoriteDisplay, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInteractionShareDisplay, @"ic_share_outlined"),
                     DKRow(DKKeyAvatarDisplay, @"ic_user_outlined_20"),
                     DKRow(DKKeyAvatarRingDisplay, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyMusicDisplay, @"ic_quaver_outlined_20"),
@@ -419,6 +422,24 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"评论区", @[
             DKRow(DKKeyCommentCopyWithoutName, @"ic_text_outlined_20"),
+        ]),
+        DKSection(@"私信", @[
+            DKRow(DKKeyChatRecall, @"ic_msg_outlined_20"),
+            DKRow(DKKeyChatOnlineStatus, @"ic_user_outlined_20"),
+            DKRow(DKKeyChatTypingStatus, @"ic_pensketch_outlined_20"),
+            DKRow(DKKeyChatSwipeQuote, @"ic_msg_outlined_20"),
+        ]),
+        DKSection(@"个人主页", @[
+            DKRow(DKKeyProfileVisitNoReport, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyProfileHidePrivateWorks, @"ic_eyeslash_outlined_20"),
+        ]),
+        DKSection(@"侧边栏与同城", @[
+            DKRow(DKKeySideBarHideMiniPrograms, @"ic_module_outlined_20"),
+            DKRow(DKKeyNearbyHideGroupBuy, @"ic_bag_outlined_20"),
+        ]),
+        DKSection(@"直播", @[
+            DKRow(DKKeyLiveViewerCount, @"ic_user_outlined_20"),
+            DKRow(DKKeyLiveDuration, @"ic_clock_outlined_20"),
         ]),
     ]);
 
