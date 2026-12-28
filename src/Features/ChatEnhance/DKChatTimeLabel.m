@@ -1,5 +1,5 @@
 // DKChatTimeLabel.m — 私聊消息时间标签（基线抖音 41.7.0）。
-// 版本日期: 2026-12-28 18:10:00
+// 版本日期: 2026-12-28 20:22:24
 //
 // 开关：DYKillerChatTimeLabel（默认关）。开时每条真实聊天消息气泡旁
 // 显示小时间标签：发出的贴气泡左侧、收到的贴气泡右侧（底对齐），
@@ -70,23 +70,52 @@ static BOOL DKCTExcluded(id object) {
     return NO;
 }
 
+// formatter 三档各缓存一份（原先每次新建 NSDateFormatter，layout 热路径很贵）。
+static NSDateFormatter *DKCTFormatter(NSString *format) {
+    static NSMutableDictionary<NSString *, NSDateFormatter *> *formatters;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ formatters = [NSMutableDictionary dictionary]; });
+    @synchronized (formatters) {
+        NSDateFormatter *formatter = formatters[format];
+        if (!formatter) {
+            formatter = [NSDateFormatter new];
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+            formatter.dateFormat = format;
+            formatters[format] = formatter;
+        }
+        return formatter;
+    }
+}
+
 static NSString *DKCTFormat(NSTimeInterval stamp) {
     NSDate *date = [NSDate dateWithTimeIntervalSince1970:stamp];
     NSCalendar *calendar = NSCalendar.currentCalendar;
-    NSDateFormatter *formatter = [NSDateFormatter new];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
     if ([calendar isDateInToday:date]) {
-        formatter.dateFormat = @"HH:mm";
-        return [formatter stringFromDate:date];
+        return [DKCTFormatter(@"HH:mm") stringFromDate:date];
     }
     if ([calendar isDateInYesterday:date]) {
-        formatter.dateFormat = @"HH:mm";
-        return [NSString stringWithFormat:@"昨天 %@", [formatter stringFromDate:date]];
+        return [NSString stringWithFormat:@"昨天 %@",
+                [DKCTFormatter(@"HH:mm") stringFromDate:date]];
     }
     NSInteger year = [calendar component:NSCalendarUnitYear fromDate:date];
     NSInteger thisYear = [calendar component:NSCalendarUnitYear fromDate:NSDate.date];
-    formatter.dateFormat = year == thisYear ? @"MM-dd HH:mm" : @"yyyy-MM-dd HH:mm";
-    return [formatter stringFromDate:date];
+    return [DKCTFormatter(year == thisYear ? @"MM-dd HH:mm" : @"yyyy-MM-dd HH:mm")
+            stringFromDate:date];
+}
+
+// 今天零点（文本缓存的失效键）：缓存到下个零点，layout 时只比时间戳不碰日历。
+static NSTimeInterval DKCTTodayStart(void) {
+    static NSTimeInterval cachedStart, cachedNextMidnight;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    if (cachedStart > 0 && now >= cachedStart && now < cachedNextMidnight) {
+        return cachedStart;
+    }
+    NSCalendar *calendar = NSCalendar.currentCalendar;
+    NSDate *start = [calendar startOfDayForDate:NSDate.date];
+    cachedStart = start.timeIntervalSince1970;
+    cachedNextMidnight = [calendar dateByAddingUnit:NSCalendarUnitDay value:1
+                                             toDate:start options:0].timeIntervalSince1970;
+    return cachedStart;
 }
 
 #pragma mark - 气泡锚点
@@ -136,15 +165,25 @@ static void DKCTFindAnchor(UIView *view, UIView *content, UILabel *ownLabel,
 
 static char kDKCTLabelKey;
 static char kDKCTUpdatingKey;
+static char kDKCTCacheKey;
 
-static void DKCTUpdateCell(UITableViewCell *cell) {
-    if (![cell isKindOfClass:UITableViewCell.class]) return;
-    UILabel *label = objc_getAssociatedObject(cell, &kDKCTLabelKey);
-    if (!DKPrefBool(DKCTKeyChatTimeLabel)) {
-        label.hidden = YES;
-        return;
+// 每 cell 缓存：identity（消息/VM 指针）/ stamp / day（今天零点）/
+// text / size（NSValue）/ anchor（持有，防锚点被移除释放后指针悬空；
+// 复用/换消息时清缓存释放）。layout 热路径凭缓存
+// 直接定位，不重复格式化、不重测尺寸、不重扫子树找气泡锚点；
+// render/config/willDisplay 等配置入口强制重扫（气泡可能已换）。
+static NSMutableDictionary *DKCTCache(UITableViewCell *cell) {
+    NSMutableDictionary *cache = objc_getAssociatedObject(cell, &kDKCTCacheKey);
+    if (!cache) {
+        cache = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(cell, &kDKCTCacheKey, cache,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (objc_getAssociatedObject(cell, &kDKCTUpdatingKey)) return;
+    return cache;
+}
+
+static void DKCTUpdateCellInternal(UITableViewCell *cell, BOOL rescanAnchor) {
+    UILabel *label = objc_getAssociatedObject(cell, &kDKCTLabelKey);
 
     id context = DKCERead(cell, @"currentContext");
     id viewModel = DKCERead(context, @"messageViewModel") ?:
@@ -165,6 +204,16 @@ static void DKCTUpdateCell(UITableViewCell *cell) {
         label.hidden = YES;
         return;
     }
+    NSMutableDictionary *cache = DKCTCache(cell);
+    unsigned long long identity = (unsigned long long)(uintptr_t)(message ?: viewModel);
+    BOOL sameMessage = [cache[@"identity"] unsignedLongLongValue] == identity &&
+                       [cache[@"stamp"] doubleValue] == stamp;
+    if (!sameMessage) {
+        [cache removeAllObjects];
+        cache[@"identity"] = @(identity);
+        cache[@"stamp"] = @(stamp);
+        rescanAnchor = YES;
+    }
 
     UIView *content = cell.contentView;
     if (!content || content.bounds.size.width < 40) {
@@ -181,22 +230,54 @@ static void DKCTUpdateCell(UITableViewCell *cell) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (label.superview != content) [content addSubview:label];
-    NSString *text = DKCTFormat(stamp);
+    // 文本/尺寸缓存：stamp 与当天零点都没变就复用（跨天自动失效重算）。
+    NSTimeInterval todayStart = DKCTTodayStart();
+    NSString *text = cache[@"text"];
+    CGSize size = CGSizeZero;
+    if (text && [cache[@"day"] doubleValue] == todayStart && cache[@"size"]) {
+        size = [cache[@"size"] CGSizeValue];
+    } else {
+        text = DKCTFormat(stamp);
+        if (![label.text isEqualToString:text]) {
+            label.text = text;
+            label.accessibilityLabel = text;
+        }
+        size = [label sizeThatFits:CGSizeMake(160, 16)];
+        size.width = ceil(size.width) + 2;
+        size.height = ceil(size.height);
+        cache[@"text"] = text;
+        cache[@"day"] = @(todayStart);
+        cache[@"size"] = [NSValue valueWithCGSize:size];
+    }
     if (![label.text isEqualToString:text]) {
         label.text = text;
         label.accessibilityLabel = text;
     }
-    CGSize size = [label sizeThatFits:CGSizeMake(160, 16)];
-    size.width = ceil(size.width) + 2;
-    size.height = ceil(size.height);
 
-    NSUInteger budget = 400;
-    NSInteger bestScore = 0;
+    // 锚点缓存：layout 路径复用上次气泡（校验仍在 content 内且可见），
+    // 不重扫子树；锚点失效或配置入口强制重扫时才重新找。
     UIView *anchor = nil;
-    DKCTFindAnchor(content, content, label, &budget, &bestScore, &anchor);
+    if (!rescanAnchor) {
+        UIView *cached = cache[@"anchor"];
+        if (cached && cached != label && !cached.hidden && cached.alpha >= 0.01 &&
+            [cached isDescendantOfView:content]) {
+            CGRect frame = [cached convertRect:cached.bounds toView:content];
+            if (!CGRectIsNull(frame) && frame.size.width > 8 && frame.size.height > 8 &&
+                CGRectIntersectsRect(content.bounds, frame)) {
+                anchor = cached;
+            }
+        }
+    }
     if (!anchor) {
-        label.hidden = YES;
-        return;
+        NSUInteger budget = 400;
+        NSInteger bestScore = 0;
+        DKCTFindAnchor(content, content, label, &budget, &bestScore, &anchor);
+        if (!anchor) {
+            [cache removeObjectForKey:@"anchor"];
+            label.hidden = YES;
+            return;
+        }
+        cache[@"anchor"] = anchor;
     }
     CGRect bubble = [anchor convertRect:anchor.bounds toView:content];
     CGFloat cellWidth = content.bounds.size.width;
@@ -217,13 +298,31 @@ static void DKCTUpdateCell(UITableViewCell *cell) {
         }
     }
     y = MIN(MAX(0, y), MAX(0, cellHeight - size.height));
-    objc_setAssociatedObject(cell, &kDKCTUpdatingKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     label.frame = CGRectMake(round(x), round(y), size.width, size.height);
     label.hidden = NO;
     [content bringSubviewToFront:label];
-    objc_setAssociatedObject(cell, &kDKCTUpdatingKey, nil,
+}
+
+// 更新入口：guard 覆盖整个更新过程（addSubview/改 frame 都可能触发
+// layoutSubviews 重入），@finally 必清，异常也不留死 guard。
+// rescanAnchor=YES 走配置入口（willDisplay/render/config）强制重扫气泡；
+// layout 入口传 NO 复用缓存锚点。
+static void DKCTUpdateCell(UITableViewCell *cell, BOOL rescanAnchor) {
+    if (![cell isKindOfClass:UITableViewCell.class]) return;
+    UILabel *label = objc_getAssociatedObject(cell, &kDKCTLabelKey);
+    if (!DKPrefBool(DKCTKeyChatTimeLabel)) {
+        label.hidden = YES;
+        return;
+    }
+    if (objc_getAssociatedObject(cell, &kDKCTUpdatingKey)) return;
+    objc_setAssociatedObject(cell, &kDKCTUpdatingKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        DKCTUpdateCellInternal(cell, rescanAnchor);
+    } @finally {
+        objc_setAssociatedObject(cell, &kDKCTUpdatingKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 #pragma mark - Hooks
@@ -237,31 +336,34 @@ static void (*DKCTOrigConfigMessage)(id, SEL, id);
 
 static void DKCTWillDisplayCellHook(id controller, SEL selector, id table, id cell, id path) {
     DKCTOrigWillDisplayCell(controller, selector, table, cell, path);
-    DKCTUpdateCell(cell);
-    // 气泡 frame 可能在下一轮 layout 才定，补一次。
+    DKCTUpdateCell(cell, YES);
+    // 气泡 frame 可能在下一轮 layout 才定，补一次（复用缓存锚点即可）。
     __weak UITableViewCell *weakCell = cell;
-    dispatch_async(dispatch_get_main_queue(), ^{ DKCTUpdateCell(weakCell); });
+    dispatch_async(dispatch_get_main_queue(), ^{ DKCTUpdateCell(weakCell, NO); });
 }
 static void DKCTRenderWithHolderHook(id cell, SEL selector, id holder) {
     DKCTOrigRenderWithHolder(cell, selector, holder);
-    DKCTUpdateCell(cell);
+    DKCTUpdateCell(cell, YES);
 }
 static void DKCTPrepareForReuseHook(id cell, SEL selector) {
     UILabel *label = objc_getAssociatedObject(cell, &kDKCTLabelKey);
     label.hidden = YES;
+    // 复用到别的消息：清缓存（身份/锚点/文本），防串行。
+    objc_setAssociatedObject(cell, &kDKCTCacheKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKCTOrigPrepareForReuse(cell, selector);
 }
 static void DKCTCommonLayoutHook(id cell, SEL selector) {
     DKCTOrigCommonLayout(cell, selector);
-    DKCTUpdateCell(cell);
+    DKCTUpdateCell(cell, NO);
 }
 static void DKCTBaseLayoutHook(id cell, SEL selector) {
     DKCTOrigBaseLayout(cell, selector);
-    DKCTUpdateCell(cell);
+    DKCTUpdateCell(cell, NO);
 }
 static void DKCTConfigMessageHook(id cell, SEL selector, id message) {
     DKCTOrigConfigMessage(cell, selector, message);
-    DKCTUpdateCell(cell);
+    DKCTUpdateCell(cell, YES);
 }
 
 static void DKCTInstall(void) {
@@ -295,7 +397,7 @@ static void DKCTSweep(void) {
         UIView *view = stack.lastObject;
         [stack removeLastObject];
         if ([view isKindOfClass:UITableViewCell.class])
-            DKCTUpdateCell((UITableViewCell *)view);
+            DKCTUpdateCell((UITableViewCell *)view, YES);
         [stack addObjectsFromArray:view.subviews];
     }
 }
