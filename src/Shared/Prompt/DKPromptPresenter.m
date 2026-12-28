@@ -62,19 +62,12 @@ static void DKPromptClose(DKPromptSession *session, DKPromptDismissReason reason
     if ((self = [super initWithFrame:frame])) {
         self.userInteractionEnabled = NO;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        if (@available(iOS 17.0, *)) {
-            [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                              withHandler:^(DKPromptWindowObserver *view, __unused UITraitCollection *previous) {
-                if (view.onLayout) view.onLayout();
-            }];
-        }
     }
     return self;
 }
 - (void)layoutSubviews { [super layoutSubviews]; if (self.onLayout) self.onLayout(); }
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     [super traitCollectionDidChange:previous];
-    if (@available(iOS 17.0, *)) return;
     if (self.onLayout) self.onLayout();
 }
 @end
