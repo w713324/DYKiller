@@ -211,19 +211,8 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
 
 // 场景外观变化时重新取值（iOS 17+）；更低系统在进入页面与每次展开时取值。
 - (void)dkObserveScene:(UIWindowScene *)scene {
-    if (@available(iOS 17.0, *)) {
-        if (scene == _observedScene && (_sceneTraitToken || !scene)) return;
-        if (_sceneTraitToken) [_observedScene unregisterForTraitChanges:_sceneTraitToken];
-        _sceneTraitToken = nil;
-        _observedScene = scene;
-        if (!scene) return;
-        __weak typeof(self) weakSelf = self;
-        _sceneTraitToken = [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                                              withHandler:^(__unused UIWindowScene *changed,
-                                                            __unused UITraitCollection *previous) {
-            [weakSelf dkApplyAppearance];
-        }];
-    }
+    // 本地 SDK 无 iOS 17 trait 注册 API：进入页面与每次展开时重新取值。
+    _observedScene = scene;
 }
 
 - (UIUserInterfaceStyle)dkSceneStyle {
